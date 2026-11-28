@@ -14,3 +14,5 @@ przyklady_test/
 models/
 
 results/figures/
+results/*_przed.csv
+results/summary_baselines.csv
