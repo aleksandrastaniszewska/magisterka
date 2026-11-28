@@ -1,6 +1,16 @@
 .venv/
 __pycache__/
+*.pyc
+.vscode/
+.idea/
+
+data/
 filtered_data/
+*.npz
+*.mat
+*.pt
+
 przyklady_test/
 models/
-results/
+
+results/figures/
