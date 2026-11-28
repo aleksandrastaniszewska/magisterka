@@ -1,976 +1,451 @@
-"""Plots for the precomputed reference-method results."""
-import csv
+# ==============================================================================
+# WYKRESY WYNIKÓW METOD ODNIESIENIA
+# Czyta results/baselines.csv (pandas) i zapisuje PNG do results/figures/.
+# Kolumny CSV: subject, headband (sucha/mokra), window, method, n_calib, accuracy, itr.
+# ==============================================================================
 from pathlib import Path
 
 import matplotlib
 
-matplotlib.use("Agg")
-
+matplotlib.use("Agg")  # rysujemy tylko do plików, bez okien (szybciej, mniej pamięci)
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.ticker import PercentFormatter
-from scipy.signal import detrend
+from scipy.stats import spearmanr
 
-from .config import current_dir, fs, path_filtered, target_freq
+from .cca import cca_scores
+from .config import current_dir, target_freq
+from .config import fs as FS
+from .config import n_harmonics as N_HARMONICS
+from .fbcca import fbcca_scores
 
+# ==============================================================================
+# 1. USTAWIENIA I STYL
+# ==============================================================================
+CSV_PATH = Path(current_dir) / "results" / "baselines.csv"
+FIGURES_DIR = Path(current_dir) / "results" / "figures"
+TARGET_CSV_PATH = Path(current_dir) / "results" / "target_accuracy.csv"
 
 METHODS = ("CCA", "FBCCA", "TRCA", "eTRCA")
-METHOD_LABELS = {
-    "CCA": "CCA",
-    "FBCCA": "FBCCA (3 pasma)",
-    "TRCA": "TRCA",
-    "eTRCA": "eTRCA",
-}
-METHOD_COLORS = {
-    "CCA": "#80bde9",
-    "FBCCA": "#be90dd",
-    "TRCA": "#4f9954",
-    "eTRCA": "#d178b6",
-}
-HEADBANDS = ("mokra", "sucha")
-HEADBAND_LABELS = {"mokra": "Opaska mokra", "sucha": "Opaska sucha"}
 WINDOWS = (0.25, 0.5, 1.0, 1.5, 2.0)
-CHANCE = 1 / len(target_freq)
-CSV_FIELDS = {
-    "subject",
-    "headband",
-    "window",
-    "method",
-    "n_calib",
-    "accuracy",
-    "itr",
-}
+HEADBANDS = ("mokra", "sucha")
+CHANCE = 1 / 12  # poziom losowy dla 12 celów
 
+# Odcienie niebieskie = metody bez kalibracji, zielone = z kalibracją.
+# Jasny i ciemny odcień w każdej parze, więc metody da się odróżnić także w czerni i bieli.
+COLORS = {"CCA": "#A6CEE3", "FBCCA": "#1F78B4", "TRCA": "#B2DF8A", "eTRCA": "#33A02C"}
+MARKERS = {"CCA": "o", "FBCCA": "s", "TRCA": "^", "eTRCA": "D"}
+LABELS = {"CCA": "CCA (bez kalibracji)", "FBCCA": "FBCCA (bez kalibracji)",
+          "TRCA": "TRCA (z kalibracją)", "eTRCA": "eTRCA (z kalibracją)"}
+YLABELS = {"accuracy": "Trafność", "itr": "ITR [bit/min]"}
+CHANCE_LABEL = "poziom losowy (8,3%)"
+HEADBAND_COLORS = {"mokra": "#6A3D9A", "sucha": "#E08214"}  # widma: inne kolory niż metody
 
-def _read_results(csv_path=None):
-    path = Path(csv_path) if csv_path is not None else Path(current_dir) / "results" / "baselines.csv"
-    if not path.is_file():
-        raise FileNotFoundError(f"Nie znaleziono pliku wyników: {path}")
-    with path.open(newline="", encoding="utf-8") as file:
-        reader = csv.DictReader(file)
-        if reader.fieldnames is None or not CSV_FIELDS.issubset(reader.fieldnames):
-            raise ValueError(f"Plik {path} nie zawiera wymaganych kolumn {sorted(CSV_FIELDS)}")
-        rows = []
-        for row in reader:
-            parsed = {
-                "subject": row["subject"],
-                "headband": row["headband"],
-                "window": float(row["window"]),
-                "method": row["method"],
-                "n_calib": int(row["n_calib"]),
-                "accuracy": float(row["accuracy"]),
-                "itr": float(row["itr"]),
-            }
-            if parsed["headband"] not in HEADBANDS or parsed["method"] not in METHODS:
-                raise ValueError(f"Nieznana opaska lub metoda w {path}: {row}")
-            rows.append(parsed)
-    if not rows:
-        raise ValueError(f"Plik wyników jest pusty: {path}")
-    return rows
+plt.rcParams.update({
+    "font.size": 10,
+    "axes.titlesize": 11, "axes.titleweight": "bold", "axes.titlelocation": "left",
+    "axes.labelsize": 10, "axes.labelcolor": "#222222", "axes.edgecolor": "#555555",
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.grid": True, "axes.grid.axis": "y", "axes.axisbelow": True,
+    "grid.color": "#E4E4E4", "grid.linewidth": 0.8,
+    "xtick.color": "#444444", "ytick.color": "#444444",
+    "legend.frameon": False, "legend.fontsize": 9,
+    "savefig.dpi": 200,
+})
 
+# ==============================================================================
+# 2. FUNKCJE POMOCNICZE
+# ==============================================================================
+def load_results():
+    """Wczytuje wyniki metod odniesienia z CSV."""
+    return pd.read_csv(CSV_PATH)
 
-def _selected(rows, method, window, headband, n_calib):
-    return [
-        row
-        for row in rows
-        if row["method"] == method
-        and row["window"] == window
-        and row["headband"] == headband
-        and row["n_calib"] == n_calib
-    ]
+def clear_figures():
+    """Usuwa stare wykresy (PNG) z katalogu wykresów, zwraca liczbę usuniętych plików."""
+    if not FIGURES_DIR.is_dir():
+        return 0
+    old_files = list(FIGURES_DIR.glob("*.png"))
+    for path in old_files:
+        path.unlink()
+    return len(old_files)
 
+def _legend_handles(methods, kind):
+    """Elementy legendy: metody (słupki albo linie) i poziom losowy."""
+    if kind == "bar":
+        handles = [Patch(facecolor=COLORS[m], label=LABELS[m]) for m in methods]
+    else:
+        handles = [Line2D([], [], color=COLORS[m], marker=MARKERS[m], label=LABELS[m]) for m in methods]
+    handles.append(Line2D([], [], color="#777777", ls="--", lw=1, label=CHANCE_LABEL))
+    return handles
 
-def _subject_values(rows, metric):
-    return {row["subject"]: row[metric] for row in rows}
+def _title(fig, title, subtitle=None):
+    """Tytuł i podtytuł przy lewej krawędzi; odstępy liczone w calach, więc nie nachodzą na siebie."""
+    height = fig.get_figheight()
+    fig.text(0.01, 1 - 0.12 / height, title, ha="left", va="top", fontsize=13, fontweight="bold")
+    if subtitle:
+        fig.text(0.01, 1 - 0.50 / height, subtitle, ha="left", va="top", fontsize=9.5, color="#555555")
 
-
-def _mean_sem(values):
-    values = np.asarray(values, dtype=float)
-    if values.size == 0:
-        raise ValueError("Brak wyników do obliczenia średniej")
-    sem = values.std(ddof=1) / np.sqrt(values.size) if values.size > 1 else 0.0
-    return float(values.mean()), float(sem)
-
-
-def _save(fig, output_dir, filename):
-    path = output_dir / filename
-    fig.savefig(path, dpi=300, bbox_inches="tight")
+def _finish(fig, name, title, methods, kind="bar", subtitle=None, chance=True):
+    """Tytuł, wspólna legenda pod wykresem i zapis do PNG (zwalnia pamięć)."""
+    _title(fig, title, subtitle)
+    handles = _legend_handles(methods, kind)
+    if not chance:
+        handles = handles[:-1]
+    fig.legend(handles=handles, loc="lower center", ncol=len(handles))
+    fig.tight_layout(rect=(0, 0.07, 1, 1 - 0.9 / fig.get_figheight()))
+    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    path = FIGURES_DIR / f"{name}.png"
+    fig.savefig(path)
     plt.close(fig)
     return path
 
 
-def _prepare_output(output_dir=None):
-    path = Path(output_dir) if output_dir is not None else Path(current_dir) / "results" / "figures"
-    path.mkdir(parents=True, exist_ok=True)
+
+def _headband_panels(ylabel):
+    """Dwa panele obok siebie: opaska mokra i sucha."""
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.6), sharey=True)
+    for ax, headband in zip(axes, HEADBANDS):
+        ax.set_title(f"Opaska {headband}")
+    axes[0].set_ylabel(ylabel)
+    return fig, axes
+
+def _style_accuracy_axis(ax, metric="accuracy"):
+    """Oś Y w procentach (dla trafności) i linia poziomu losowego."""
+    if metric == "accuracy":
+        ax.set_ylim(0, 1)
+        ax.yaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
+        ax.axhline(CHANCE, color="#777777", ls="--", lw=1, zorder=4)
+
+def _draw_bars(ax, values, categories, methods):
+    """Słupki pogrupowane: dla każdej kategorii jeden słupek na metodę. values[metoda] = lista."""
+    width = 0.8 / len(methods)
+    x = np.arange(len(categories))
+    for i, method in enumerate(methods):
+        offset = (i - (len(methods) - 1) / 2) * width
+        ax.bar(x + offset, values[method], width * 0.92, color=COLORS[method],
+               edgecolor="white", linewidth=0.6, zorder=3)
+    ax.set_xticks(x)
+    ax.set_xticklabels(categories)
+    _style_accuracy_axis(ax)
+
+def _subject_values(df, subject, headband, methods, windows, k):
+    """Trafność jednej osoby na jednej opasce: values[metoda] = lista po oknach."""
+    d = df[(df.subject == subject) & (df.headband == headband) & (df.n_calib == k)]
+    return {m: [d[(d.method == m) & (d.window == w)]["accuracy"].mean() for w in windows]
+            for m in methods}
+
+# ==============================================================================
+# 3. WYKRESY ZBIORCZE (WSZYSTKIE OSOBY)
+# ==============================================================================
+def plot_window_curve(df, metric, methods, k):
+    """Średnia (± błąd standardowy) trafności albo ITR w zależności od długości okna."""
+    fig, axes = _headband_panels(YLABELS[metric])
+    for ax, headband in zip(axes, HEADBANDS):
+        for method in methods:
+            d = df[(df.headband == headband) & (df.method == method) & (df.n_calib == k)]
+            g = d.groupby("window")[metric].agg(["mean", "sem"])
+            ax.plot(g.index, g["mean"], color=COLORS[method], marker=MARKERS[method], lw=2, zorder=3)
+            ax.fill_between(g.index, g["mean"] - g["sem"], g["mean"] + g["sem"],
+                            color=COLORS[method], alpha=0.18, lw=0)
+        _style_accuracy_axis(ax, metric)
+        ax.set_xlabel("Długość okna [s]")
+    title = f"{YLABELS[metric]} w zależności od długości okna"
+    return _finish(fig, f"window_{metric}", title, methods, "line",
+                   f"średnia po osobach ± błąd standardowy; kalibracja: {k} bloków",
+                   chance=(metric == "accuracy"))
+
+def plot_calibration(df, methods, window):
+    """Trafność w zależności od liczby bloków kalibracji."""
+    fig, axes = _headband_panels(YLABELS["accuracy"])
+    for ax, headband in zip(axes, HEADBANDS):
+        for method in methods:
+            d = df[(df.headband == headband) & (df.method == method)
+                   & (df.window == window) & (df.n_calib > 0)]
+            g = d.groupby("n_calib")["accuracy"].agg(["mean", "sem"])
+            ax.plot(g.index, g["mean"], color=COLORS[method], marker=MARKERS[method], lw=2, zorder=3)
+            ax.fill_between(g.index, g["mean"] - g["sem"], g["mean"] + g["sem"],
+                            color=COLORS[method], alpha=0.18, lw=0)
+        _style_accuracy_axis(ax)
+        ax.set_xticks(sorted(df[df.n_calib > 0].n_calib.unique()))
+        ax.set_xlabel("Liczba bloków kalibracji")
+    return _finish(fig, "calibration", "Trafność w zależności od liczby bloków kalibracji",
+                   methods, "line", f"średnia po osobach ± błąd standardowy; okno {window} s")
+
+def plot_distribution(df, methods, window, k):
+    """Rozkład trafności między osobami: pudełka i pojedyncze osoby jako punkty."""
+    fig, axes = _headband_panels(YLABELS["accuracy"])
+    rng = np.random.default_rng(0)  # stałe losowanie, żeby punkty były w tych samych miejscach
+    for ax, headband in zip(axes, HEADBANDS):
+        data = [df[(df.headband == headband) & (df.method == m) & (df.window == window)
+                   & (df.n_calib == k)]["accuracy"].to_numpy() for m in methods]
+        boxes = ax.boxplot(data, positions=range(len(methods)), widths=0.55, patch_artist=True,
+                           showfliers=False, medianprops=dict(color="#222222", lw=1.8))
+        for patch, method in zip(boxes["boxes"], methods):
+            patch.set(facecolor=COLORS[method], alpha=0.55, edgecolor="#444444")
+        for i, values in enumerate(data):
+            ax.scatter(i + rng.uniform(-0.15, 0.15, len(values)), values, s=9,
+                       color="#333333", alpha=0.35, zorder=4)
+        ax.set_xticks(range(len(methods)))
+        ax.set_xticklabels(methods)
+        _style_accuracy_axis(ax)
+    return _finish(fig, "distribution", "Rozkład trafności między osobami", methods, "bar",
+                   f"okno {window} s, kalibracja: {k} bloków; każdy punkt to jedna osoba")
+
+# ==============================================================================
+# 4. WYKRESY DLA OSÓB
+# ==============================================================================
+def plot_subject(df, subject, methods, windows, k, prefix=""):
+    """Słupki: trafność jednej osoby dla każdego okna i metody, osobno dla każdej opaski."""
+    fig, axes = _headband_panels(YLABELS["accuracy"])
+    for ax, headband in zip(axes, HEADBANDS):
+        _draw_bars(ax, _subject_values(df, subject, headband, methods, windows, k), windows, methods)
+        ax.set_xlabel("Długość okna [s]")
+    return _finish(fig, f"{prefix}{subject}_bars", f"Osoba {subject}", methods, "bar",
+                   f"kalibracja: {k} bloków")
+
+def find_extremes(df, window, k, n=3):
+    """n najlepszych i n najgorszych osób wg trafności metody bez kalibracji (FBCCA)."""
+    d = df[(df.window == window) & (df.n_calib == k)]
+    pivot = d.pivot_table(index="subject", columns="method", values="accuracy", aggfunc="mean")
+    base = "FBCCA" if "FBCCA" in pivot else pivot.columns[0]
+    groups = {"best": pivot[base].nlargest(n).index.tolist(),
+              "worst": pivot[base].nsmallest(n).index.tolist()}
+    return groups, base
+
+def _target_text(target, accuracy=None):
+    """Opis celu do podpisów: numer (od 0), częstotliwość i opcjonalnie trafność."""
+    text = f"cel {target} ({target_freq[target]} Hz)".replace(".", ",")
+    return text if accuracy is None else f"{text}, trafność {accuracy:.0%}"
+
+
+def plot_subject_group(df, subjects, methods, windows, k, name, title, subtitle, targets=None):
+    """Kilka osób obok siebie: w kolumnach osoby, w wierszach opaski, na osi X okna.
+
+    targets (opcjonalnie): wynik find_best_worst_targets dla każdej osoby; dopisuje pod nazwą
+    osoby jej najlepszy i najgorszy cel.
+    """
+    fig, axes = plt.subplots(2, len(subjects), figsize=(max(11, 3.7 * len(subjects)), 7.4),
+                             sharex=True, sharey=True, squeeze=False)
+    for col, subject in enumerate(subjects):
+        axes[0, col].set_title(subject, pad=30 if targets else 6)
+        if targets:
+            info = (f"najlepszy: {_target_text(targets[subject]['best'])}\n"
+                    f"najgorszy: {_target_text(targets[subject]['worst'])}")
+            axes[0, col].text(0, 1.02, info, transform=axes[0, col].transAxes, fontsize=8.5,
+                              color="#444444", va="bottom")
+        for row, headband in enumerate(HEADBANDS):
+            _draw_bars(axes[row, col], _subject_values(df, subject, headband, methods, windows, k),
+                       windows, methods)
+    for row, headband in enumerate(HEADBANDS):
+        axes[row, 0].set_ylabel(f"Opaska {headband}\nTrafność")
+    for ax in axes[-1]:
+        ax.set_xlabel("Długość okna [s]")
+    return _finish(fig, name, title, methods, "bar", subtitle)
+
+def plot_largest_differences(df, methods, window, k, n=6):
+    """Obok siebie osoby z największą rozpiętością trafności między metodami (max - min)."""
+    d = df[(df.window == window) & (df.n_calib == k) & (df.method.isin(methods))]
+    pivot = d.pivot_table(index="subject", columns="method", values="accuracy", aggfunc="mean")
+    spread = (pivot.max(axis=1) - pivot.min(axis=1)).nlargest(n)  # najlepsza minus najgorsza metoda
+    fig, axes = plt.subplots(1, len(spread), figsize=(max(11, 2.9 * len(spread)), 4.8),
+                             sharey=True, squeeze=False)
+    for ax, (subject, gap) in zip(axes[0], spread.items()):
+        values = {m: [d[(d.subject == subject) & (d.headband == h) & (d.method == m)]["accuracy"].mean()
+                      for h in HEADBANDS] for m in methods}
+        _draw_bars(ax, values, HEADBANDS, methods)
+        ax.set_title(f"{subject}  (różnica {gap:.0%})")
+    axes[0, 0].set_ylabel(YLABELS["accuracy"])
+    return _finish(fig, "largest_differences", "Osoby z największą różnicą między metodami",
+                   methods, "bar", f"okno {window} s, kalibracja: {k} bloków; różnica = najlepsza minus najgorsza metoda")
+
+# ==============================================================================
+# 5. WIDMO FFT DLA CELU
+# ==============================================================================
+def plot_target_spectrum(subject, target, dataset_path, fs=FS):
+    """Widmo FFT jednej osoby dla jednego celu: amplitudy z bloków uśrednione, osobno dla opasek."""
+    with np.load(dataset_path) as data:
+        chosen = (data["subject"] == subject) & (data["y"] == target)
+        X, headband = data["X"][chosen], data["headband"][chosen]  # (bloki, kanały, próbki)
+    stim = target_freq[target]
+    n_fft = 2000  # dopełnienie zerami: gęstsza siatka (0,125 Hz), pik leży bliżej częstotliwości bodźca
+    freqs = np.fft.rfftfreq(n_fft, 1 / fs)
+    keep = (freqs >= 8) & (freqs <= 31)  # pokazujemy okolice bodźców i 2. harmonicznych
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.4))
+    for ax, (headband_id, name) in zip(axes, ((1, "mokra"), (0, "sucha"))):
+        # FFT osobno dla każdej próby i kanału, dopiero potem uśredniamy amplitudy
+        # (uśrednienie samych sygnałów skasowałoby odpowiedź, bo fazy bloków są różne)
+        amplitude = np.abs(np.fft.rfft(X[headband == headband_id], n=n_fft, axis=-1)).mean(axis=(0, 1))
+        ax.plot(freqs[keep], amplitude[keep], color="#1F78B4", lw=1.6)
+        ax.axvline(stim, color="#C0392B", ls="--", lw=1.2)
+        ax.axvline(2 * stim, color="#E69F00", ls=":", lw=1.4)
+        ax.set_title(f"Opaska {name}")
+        ax.set_xlabel("Częstotliwość [Hz]")
+        ax.set_ylabel("Amplituda")
+    handles = [Line2D([], [], color="#C0392B", ls="--", label=f"bodziec {stim} Hz"),
+               Line2D([], [], color="#E69F00", ls=":", label=f"2. harmoniczna {2 * stim} Hz")]
+    _title(fig, f"Widmo FFT: {subject}, cel {target}",
+           f"średnia amplituda z {len(X) // 2} bloków i 8 kanałów")
+    fig.legend(handles=handles, loc="lower center", ncol=2)
+    fig.tight_layout(rect=(0, 0.07, 1, 1 - 0.9 / fig.get_figheight()))
+    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    path = FIGURES_DIR / f"{subject}_target{target}_spectrum.png"
+    fig.savefig(path)
+    plt.close(fig)
     return path
 
 
-def plot_fft(signal, title, target=None, output_dir=None, filename="diagnostyczne_fft.png"):
-    """Save an FFT magnitude plot for one signal or the mean spectrum of trials."""
-    signals = np.asarray(signal, dtype=float)
-    if signals.ndim == 1:
-        signals = signals[np.newaxis, :]
-    if signals.ndim != 2 or signals.shape[-1] < 2:
-        raise ValueError("Sygnał FFT musi mieć kształt (próbki,) lub (próby, próbki)")
-
-    window = np.hanning(signals.shape[-1])
-    centered = detrend(signals, axis=-1)
-    magnitudes = np.abs(np.fft.rfft(centered * window, axis=-1))
-    magnitudes *= 2 / window.sum()
-    frequencies = np.fft.rfftfreq(signals.shape[-1], d=1 / fs)
-
-    fig, ax = plt.subplots(figsize=(12, 5))
-    mean_spectrum = magnitudes.mean(axis=0)
-    ax.plot(frequencies, mean_spectrum, label="Średnie widmo")
-    if target is not None:
-        expected = float(target_freq[target])
-        harmonics = tuple(expected * harmonic for harmonic in range(1, 4))
-        for harmonic in range(1, 4):
-            frequency = harmonics[harmonic - 1]
-            if frequency <= frequencies[-1]:
-                ax.axvline(
-                    frequency,
-                    linestyle="--" if harmonic == 1 else ":",
-                    label=f"{harmonic}. harmoniczna: {frequency:g} Hz",
-                )
-        _label_spectrum_harmonics(
-            ax, frequencies, mean_spectrum, harmonics=harmonics
-        )
-    ax.set_xlim(0, min(60, frequencies[-1]))
-    ax.set_xticks(np.arange(0, min(61, frequencies[-1] + 1), 5))
-    ax.set_xlabel("Częstotliwość [Hz]")
-    ax.set_ylabel("Amplituda widma FFT [jedn. względne]")
-    ax.set_title(title)
-    ax.grid(True, alpha=0.25)
-    ax.legend()
-    fig.tight_layout()
-    return _save(fig, _prepare_output(output_dir), filename)
+# ==============================================================================
+# 6. NAJLEPSZY I NAJGORSZY CEL OSOBY ORAZ WIDMA GRUP OSÓB
+# ==============================================================================
+def load_subject_trials(dataset_path, subjects):
+    """Wczytuje z dataset.npz tylko próby wskazanych osób (cały zbiór jest od razu zwalniany)."""
+    with np.load(dataset_path) as data:
+        selected = np.isin(data["subject"], subjects)
+        return {key: data[key][selected] for key in ("X", "y", "subject", "headband")}
 
 
-def plot_diagnostic_fft(subject, dataset_path=None, output_dir=None):
-    """Save wet and dry Oz spectra for target 0 from the filtered dataset."""
-    path = (
-        Path(dataset_path)
-        if dataset_path is not None
-        else Path(path_filtered) / "dataset.npz"
-    )
-    if not path.is_file():
-        raise FileNotFoundError(f"Nie znaleziono zbioru danych do diagnostycznego FFT: {path}")
-    with np.load(path) as dataset:
-        X = dataset["X"]
-        y = dataset["y"]
-        subjects = dataset["subject"]
-        headbands = dataset["headband"]
-    if X.ndim != 3 or X.shape[1:] != (8, 500):
-        raise ValueError(f"Oczekiwano X o wymiarach (próby, 8, 500), otrzymano {X.shape}")
+def find_best_worst_targets(trials, subject, window, fs=FS):
+    """Najlepszy i najgorszy cel osoby wg FBCCA (obie opaski razem, 20 prób na cel).
 
-    target_dir = _prepare_output(output_dir)
-    saved = []
-    for headband, label in ((1, "mokra"), (0, "sucha")):
-        selected = (subjects == subject) & (headbands == headband) & (y == 0)
-        trials = X[selected, 5, :]
-        if len(trials) == 0:
-            raise ValueError(f"Brak prób celu 0 dla osoby {subject} i opaski {label}")
-        saved.append(
-            plot_fft(
-                trials,
-                f"Diagnostyczne widmo FFT kanału Oz — {subject}, opaska {label}, cel 0",
-                target=0,
-                output_dir=target_dir,
-                filename=f"diagnostyczne_fft_{subject}_{label}.png",
-            )
-        )
-    return saved
+    Cele porządkujemy po trafności, a remisy rozstrzygamy marginesem:
+    średni wynik właściwego celu minus najlepszy wynik pozostałych celów.
+    """
+    chosen = trials["subject"] == subject
+    X, y = trials["X"][chosen], trials["y"][chosen]
+    scores = fbcca_scores(X, target_freq, fs, N_HARMONICS, n_samples=int(round(window * fs)))
+    rows = np.arange(len(y))
+    correct = scores.argmax(axis=1) == y
+    own = scores[rows, y]
+    others = scores.copy()
+    others[rows, y] = -np.inf
+    margin_per_trial = own - others.max(axis=1)
+    accuracy = np.array([correct[y == t].mean() for t in range(len(target_freq))])
+    margin = np.array([margin_per_trial[y == t].mean() for t in range(len(target_freq))])
+    order = np.lexsort((margin, accuracy))
+    return {"best": int(order[-1]), "worst": int(order[0]), "accuracy": accuracy}
 
 
-def _headband_panels(fig, axes, ylabel, title):
-    for ax, headband in zip(axes, HEADBANDS):
-        ax.set_title(HEADBAND_LABELS[headband])
-        ax.set_xlabel("Długość okna [s]")
-        ax.set_ylabel(ylabel)
-        ax.set_xticks(WINDOWS, [str(w).replace(".", ",") for w in WINDOWS])
-        ax.grid(True, alpha=0.25)
-    fig.suptitle(title)
+def plot_group_spectra(trials, subjects, targets, name, title, subtitle, fs=FS):
+    """Widma FFT obok siebie: kolumny to osoby, wiersze to najlepszy i najgorszy cel osoby.
+
+    W każdym polu obie opaski na jednym wykresie; amplituda jest podzielona przez medianę z pasma,
+    więc 1 to poziom tła, a pik widać jako wartość wyraźnie powyżej 1.
+    """
+    n_fft = 2000
+    freqs = np.fft.rfftfreq(n_fft, 1 / fs)
+    keep = (freqs >= 8) & (freqs <= 31)
+    rows = (("best", "Najlepszy cel"), ("worst", "Najgorszy cel"))
+    fig, axes = plt.subplots(2, len(subjects), figsize=(max(11, 3.7 * len(subjects)), 7),
+                             sharex=True, squeeze=False)
+    for col, subject in enumerate(subjects):
+        axes[0, col].set_title(subject, pad=22)
+        for row, (key, row_label) in enumerate(rows):
+            ax, target = axes[row, col], targets[subject][key]
+            stim = target_freq[target]
+            for headband_id, headband in ((1, "mokra"), (0, "sucha")):
+                chosen = ((trials["subject"] == subject) & (trials["y"] == target)
+                          & (trials["headband"] == headband_id))
+                amplitude = np.abs(np.fft.rfft(trials["X"][chosen], n=n_fft, axis=-1)).mean(axis=(0, 1))
+                ax.plot(freqs[keep], amplitude[keep] / np.median(amplitude[keep]),
+                        color=HEADBAND_COLORS[headband], lw=1.5)
+            ax.axvline(stim, color="#444444", ls="--", lw=1.1)
+            ax.axvline(2 * stim, color="#888888", ls=":", lw=1.3)
+            ax.text(0, 1.02, _target_text(target, targets[subject]["accuracy"][target]),
+                    transform=ax.transAxes, fontsize=8.5, va="bottom", color="#444444")
+            if col == 0:
+                ax.set_ylabel(f"{row_label}\namplituda względna")
+            if row == 1:
+                ax.set_xlabel("Częstotliwość [Hz]")
+    handles = [Line2D([], [], color=HEADBAND_COLORS["mokra"], label="opaska mokra"),
+               Line2D([], [], color=HEADBAND_COLORS["sucha"], label="opaska sucha"),
+               Line2D([], [], color="#444444", ls="--", label="częstotliwość bodźca"),
+               Line2D([], [], color="#888888", ls=":", label="2. harmoniczna")]
+    _title(fig, title, subtitle)
+    fig.legend(handles=handles, loc="lower center", ncol=4)
+    fig.tight_layout(rect=(0, 0.07, 1, 1 - 0.9 / fig.get_figheight()))
+    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    path = FIGURES_DIR / f"{name}.png"
+    fig.savefig(path)
+    plt.close(fig)
+    return path
 
 
-def _accuracy_line(ax):
-    ax.axhline(CHANCE, color="black", linestyle="--", linewidth=1, label="Poziom zgadywania (8,3%)")
-    ax.yaxis.set_major_formatter(PercentFormatter(1))
+# ==============================================================================
+# 7. TRAFNOŚĆ KAŻDEGO CELU (WSZYSTKIE OSOBY)
+# ==============================================================================
+def compute_target_accuracy(dataset_path, window, methods, fs=FS):
+    """Trafność każdego celu dla każdej osoby i opaski (metody bez kalibracji: CCA, FBCCA).
 
-
-def _format_value(value, metric="accuracy"):
-    if metric == "accuracy":
-        return f"{value:.1%}"
-    return f"{value:.1f}"
-
-
-def _label_bars(ax, containers, metric="accuracy", fontsize=7, rotation=0):
-    for container in containers:
-        ax.bar_label(
-            container,
-            labels=[_format_value(bar.get_height(), metric) for bar in container],
-            padding=2,
-            fontsize=fontsize,
-            rotation=rotation,
-        )
-    ax.margins(y=0.14)
-
-
-def _label_line_points(ax, x_values, y_values, metric="accuracy", offset=7, fontsize=7):
-    for x_value, y_value in zip(x_values, y_values):
-        ax.annotate(
-            _format_value(y_value, metric),
-            (x_value, y_value),
-            xytext=(0, offset),
-            textcoords="offset points",
-            ha="center",
-            va="bottom" if offset >= 0 else "top",
-            fontsize=fontsize,
-        )
-
-
-def _label_spectrum_harmonics(
-    ax, frequencies, spectrum, color="black", harmonics=(9.25, 18.5, 27.75)
-):
-    for harmonic in harmonics:
-        index = int(np.abs(frequencies - harmonic).argmin())
-        amplitude = float(spectrum[index])
-        ax.annotate(
-            f"{harmonic:g} Hz: {amplitude:.3f}",
-            (frequencies[index], amplitude),
-            xytext=(3, 5),
-            textcoords="offset points",
-            color=color,
-            fontsize=7,
-            rotation=35,
-        )
-
-
-def _plot_window_metric(
-    rows,
-    output_dir,
-    metric,
-    filename,
-    ylabel,
-    title,
-    methods=METHODS,
-    windows=WINDOWS,
-):
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5), sharey=True)
-    for ax, headband in zip(axes, HEADBANDS):
-        for method_index, method in enumerate(methods):
-            means, errors = [], []
-            n_calib = 0 if method in ("CCA", "FBCCA") else 9
-            for window in windows:
-                selected = _selected(rows, method, window, headband, n_calib)
-                mean, sem = _mean_sem([row[metric] for row in selected])
-                means.append(mean)
-                errors.append(sem)
-            ax.errorbar(
-                windows,
-                means,
-                yerr=errors,
-                color=METHOD_COLORS[method],
-                marker="o",
-                capsize=3,
-                label=METHOD_LABELS[method],
-            )
-            _label_line_points(
-                ax,
-                windows,
-                means,
-                metric=metric,
-                offset=(8, 16, -10, -18)[method_index % 4],
-            )
-        if metric == "accuracy":
-            _accuracy_line(ax)
-        ax.legend()
-    _headband_panels(fig, axes, ylabel, title)
-    fig.tight_layout()
-    return _save(fig, output_dir, filename)
-
-
-def plot_window_accuracy(rows, output_dir, methods=METHODS, windows=WINDOWS):
-    return _plot_window_metric(
-        rows,
-        output_dir,
-        "accuracy",
-        "okno_trafnosc.png",
-        "Średnia trafność",
-        "Trafność metod odniesienia w zależności od długości okna",
-        methods,
-        windows,
-    )
-
-
-def plot_window_itr(rows, output_dir, methods=METHODS, windows=WINDOWS):
-    return _plot_window_metric(
-        rows,
-        output_dir,
-        "itr",
-        "okno_itr.png",
-        "Średnie ITR [bit/min]",
-        "Szybkość transferu informacji w zależności od długości okna",
-        methods,
-        windows,
-    )
-
-
-def plot_method_bars(rows, output_dir, methods=METHODS, windows=WINDOWS):
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5), sharey=True)
-    group_positions = np.arange(len(windows))
-    bar_width = 0.8 / len(methods)
-    for ax, headband in zip(axes, HEADBANDS):
-        for method_index, method in enumerate(methods):
-            means, errors = [], []
-            n_calib = 0 if method in ("CCA", "FBCCA") else 9
-            for window in windows:
-                selected = _selected(rows, method, window, headband, n_calib)
-                mean, sem = _mean_sem([row["accuracy"] for row in selected])
-                means.append(mean)
-                errors.append(sem)
-            offset = (method_index - (len(methods) - 1) / 2) * bar_width
-            bars = ax.bar(
-                group_positions + offset,
-                means,
-                bar_width,
-                yerr=errors,
-                capsize=2,
-                color=METHOD_COLORS[method],
-                label=METHOD_LABELS[method],
-            )
-            _label_bars(ax, (bars,), rotation=90)
-        _accuracy_line(ax)
-        ax.set_title(HEADBAND_LABELS[headband])
-        ax.set_xlabel("Długość okna [s]")
-        ax.set_xticks(group_positions, [str(w).replace(".", ",") for w in windows])
-        ax.grid(axis="y", alpha=0.25)
-        ax.legend()
-    axes[0].set_ylabel("Średnia trafność")
-    fig.suptitle("Porównanie metod odniesienia dla różnych długości okna")
-    fig.tight_layout()
-    return _save(fig, output_dir, "slupki_metody.png")
-
-
-def plot_calibration(rows, output_dir, methods=METHODS):
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5), sharey=True)
-    calibrations = (2, 4, 6, 9)
-    for ax, headband in zip(axes, HEADBANDS):
-        for method_index, method in enumerate(methods):
-            means, errors = [], []
-            used_all_blocks = False
-            for n_calib in calibrations:
-                selected = _selected(rows, method, 1.0, headband, n_calib)
-                if not selected and method in ("CCA", "FBCCA"):
-                    selected = _selected(rows, method, 1.0, headband, 0)
-                    used_all_blocks = True
-                mean, sem = _mean_sem([row["accuracy"] for row in selected])
-                means.append(mean)
-                errors.append(sem)
-            ax.errorbar(
-                calibrations,
-                means,
-                yerr=errors,
-                color=METHOD_COLORS[method],
-                marker="o",
-                capsize=3,
-                label=(
-                    f"{METHOD_LABELS[method]} (wszystkie bloki)"
-                    if used_all_blocks
-                    else METHOD_LABELS[method]
-                ),
-            )
-            _label_line_points(
-                ax,
-                calibrations,
-                means,
-                offset=(8, 16, -10, -18)[method_index % 4],
-            )
-        _accuracy_line(ax)
-        ax.set_title(HEADBAND_LABELS[headband])
-        ax.set_xlabel("Liczba bloków kalibracyjnych")
-        ax.set_xticks(calibrations)
-        ax.grid(True, alpha=0.25)
-        ax.legend(fontsize="small")
-    axes[0].set_ylabel("Średnia trafność (okno 1 s)")
-    fig.suptitle("Wpływ liczby bloków kalibracyjnych na trafność")
-    fig.tight_layout()
-    return _save(fig, output_dir, "kalibracja.png")
-
-
-def plot_subject_fbcca(rows, output_dir):
-    subjects = sorted({row["subject"] for row in rows})
-    wet = _subject_values(_selected(rows, "FBCCA", 1.0, "mokra", 0), "accuracy")
-    dry = _subject_values(_selected(rows, "FBCCA", 1.0, "sucha", 0), "accuracy")
-    missing = (set(subjects) - wet.keys()) | (set(subjects) - dry.keys())
-    if missing:
-        raise ValueError(f"Brak wyników FBCCA dla osób: {sorted(missing)}")
-    subjects.sort(key=lambda subject: (-(wet[subject] + dry[subject]) / 2, subject))
-    positions = np.arange(len(subjects))
-    fig, ax = plt.subplots(figsize=(19, 7))
-    width = 0.42
-    wet_bars = ax.bar(
-        positions - width / 2,
-        [wet[subject] for subject in subjects],
-        width,
-        color=METHOD_COLORS["FBCCA"],
-        label="Opaska mokra",
-    )
-    dry_bars = ax.bar(
-        positions + width / 2,
-        [dry[subject] for subject in subjects],
-        width,
-        color=METHOD_COLORS["FBCCA"],
-        alpha=0.45,
-        hatch="//",
-        label="Opaska sucha",
-    )
-    _label_bars(ax, (wet_bars, dry_bars), fontsize=5, rotation=90)
-    _accuracy_line(ax)
-    ax.set_xticks(positions, subjects, rotation=90, fontsize=5)
-    ax.set_xlabel("Osoba (posortowana według średniej z obu opasek)")
-    ax.set_ylabel("Trafność FBCCA (okno 1 s)")
-    ax.set_title("Trafność FBCCA dla poszczególnych osób")
-    ax.legend()
-    ax.grid(axis="y", alpha=0.25)
-    fig.tight_layout()
-    return _save(fig, output_dir, "osoby_fbcca.png")
-
-
-def plot_distribution(rows, output_dir):
-    fig, ax = plt.subplots(figsize=(12, 6))
-    positions = {}
-    data = []
-    colors = []
-    for method_index, method in enumerate(METHODS):
-        for headband_offset, headband in ((-0.18, "sucha"), (0.18, "mokra")):
-            selected = _selected(
-                rows,
-                method,
-                1.0,
-                headband,
-                0 if method in ("CCA", "FBCCA") else 9,
-            )
-            values = _subject_values(selected, "accuracy")
-            group_position = method_index * 1.2 + headband_offset
-            positions[(method, headband)] = group_position
-            data.append(list(values.values()))
-            colors.append(METHOD_COLORS[method])
-    artists = ax.boxplot(data, positions=list(positions.values()), widths=0.28, patch_artist=True)
-    rng = np.random.default_rng(42)
-    for index, (box, color) in enumerate(zip(artists["boxes"], colors)):
-        box.set_facecolor(color)
-        box.set_alpha(0.45 if index % 2 == 0 else 0.95)
-        box.set_edgecolor(color)
-        method, headband = list(positions.keys())[index]
-        selected = _selected(
-            rows,
-            method,
-            1.0,
-            headband,
-            0 if method in ("CCA", "FBCCA") else 9,
-        )
-        values = [row["accuracy"] for row in selected]
-        jitter = rng.uniform(-0.09, 0.09, len(values))
-        ax.scatter(
-            positions[(method, headband)] + jitter,
-            values,
-            s=9,
-            color=color,
-            alpha=0.5,
-            marker="o" if headband == "mokra" else "^",
-        )
-        median = float(np.median(values))
-        ax.annotate(
-            _format_value(median),
-            (group_position, median),
-            xytext=(0, 5),
-            textcoords="offset points",
-            ha="center",
-            fontsize=7,
-            fontweight="bold",
-        )
-    _accuracy_line(ax)
-    centers = [index * 1.2 for index in range(len(METHODS))]
-    ax.set_xticks(centers, [METHOD_LABELS[method] for method in METHODS])
-    ax.set_ylabel("Trafność (okno 1 s)")
-    ax.set_title("Rozkład trafności między osobami")
-    ax.grid(axis="y", alpha=0.25)
-    ax.legend(
-        handles=[
-            Patch(facecolor="#666666", alpha=0.95, label="Opaska mokra"),
-            Patch(facecolor="#666666", alpha=0.45, label="Opaska sucha"),
-            Line2D([], [], color="black", linestyle="--", label="Poziom zgadywania (8,3%)"),
-        ],
-        loc="best",
-    )
-    fig.tight_layout()
-    return _save(fig, output_dir, "rozklad.png")
-
-
-def find_extremes(rows=None, csv_path=None, print_results=True):
-    """Select best, worst and most headband-sensitive subjects by 1 s FBCCA."""
-    if rows is None:
-        rows = _read_results(csv_path)
-    wet = _subject_values(_selected(rows, "FBCCA", 1.0, "mokra", 0), "accuracy")
-    dry = _subject_values(_selected(rows, "FBCCA", 1.0, "sucha", 0), "accuracy")
-    subjects = sorted(wet.keys() & dry.keys())
-    if len(subjects) < 3:
-        raise ValueError("Potrzeba co najmniej trzech osób z wynikami FBCCA dla obu opasek")
-    records = {
-        subject: {
-            "subject": subject,
-            "mokra": wet[subject],
-            "sucha": dry[subject],
-            "mean": (wet[subject] + dry[subject]) / 2,
-            "difference": wet[subject] - dry[subject],
-        }
-        for subject in subjects
-    }
-    extremes = {
-        "najlepsze": sorted(subjects, key=lambda s: (-records[s]["mean"], s))[:3],
-        "najgorsze": sorted(subjects, key=lambda s: (records[s]["mean"], s))[:3],
-        "największa_różnica": sorted(
-            subjects, key=lambda s: (-records[s]["difference"], s)
-        )[:3],
-    }
-    result = {group: [records[subject] for subject in ids] for group, ids in extremes.items()}
-    if print_results:
-        for group, people in result.items():
-            print(f"{group.replace('_', ' ').capitalize()} (FBCCA, 1 s):")
-            for person in people:
-                print(
-                    f"  {person['subject']}: mokra={person['mokra']:.2%}, "
-                    f"sucha={person['sucha']:.2%}, "
-                    f"średnia={person['mean']:.2%}, "
-                    f"mokra-sucha={person['difference']:+.2%}"
-                )
+    Wynik dopisuje do results/target_accuracy.csv, więc kolejne rysowanie nie liczy niczego od nowa.
+    """
+    n_samples = int(round(window * fs))
+    with np.load(dataset_path) as data:
+        X, y, subject, headband = data["X"], data["y"], data["subject"], data["headband"]
+    subjects = sorted(np.unique(subject).tolist())
+    rows = []
+    for index, subject_id in enumerate(subjects, start=1):
+        print(f"Postęp: [{index}/{len(subjects)}] {subject_id}", flush=True)
+        for headband_id, headband_name in ((1, "mokra"), (0, "sucha")):
+            chosen = (subject == subject_id) & (headband == headband_id)
+            trials, labels = X[chosen], y[chosen]
+            for method in methods:
+                if method == "CCA":
+                    scores = cca_scores(trials[..., :n_samples], target_freq, fs, N_HARMONICS)
+                else:
+                    scores = fbcca_scores(trials, target_freq, fs, N_HARMONICS, n_samples=n_samples)
+                correct = scores.argmax(axis=1) == labels
+                for target in range(len(target_freq)):
+                    rows.append({"subject": subject_id, "headband": headband_name, "window": window,
+                                 "method": method, "target": target,
+                                 "accuracy": float(correct[labels == target].mean())})
+    result = pd.DataFrame(rows)
+    if TARGET_CSV_PATH.is_file():
+        result = pd.concat([pd.read_csv(TARGET_CSV_PATH), result])
+    result = result.drop_duplicates(["subject", "headband", "window", "method", "target"], keep="last")
+    TARGET_CSV_PATH.parent.mkdir(parents=True, exist_ok=True)
+    result.to_csv(TARGET_CSV_PATH, index=False)
     return result
 
 
-def available_subjects(rows=None, csv_path=None):
-    """Return subject IDs available in the results CSV."""
-    if rows is None:
-        rows = _read_results(csv_path)
-    return sorted({row["subject"] for row in rows})
+def load_target_accuracy(window, methods):
+    """Wczytuje policzone wcześniej trafności celów; None, jeśli brakuje okna lub metody."""
+    if not TARGET_CSV_PATH.is_file():
+        return None
+    df = pd.read_csv(TARGET_CSV_PATH)
+    available = set(df[df.window == window].method)
+    return df if set(methods) <= available else None
 
 
-def _subject_plot_rows(rows, subject):
-    selected = [row for row in rows if row["subject"] == subject]
-    if not selected:
-        raise ValueError(f"Brak wyników w CSV dla osoby {subject}")
-    return selected
-
-
-def plot_subject_bars(rows, subject, output_dir, methods=METHODS, window=1.0):
-    """Plot selected methods for one subject at a chosen window."""
-    subject_rows = _subject_plot_rows(rows, subject)
-    positions = np.arange(len(methods))
-    width = 0.36
-    fig, ax = plt.subplots(figsize=(9, 5))
-    for offset, headband in ((-width / 2, "sucha"), (width / 2, "mokra")):
-        values = []
-        for method in methods:
-            n_calib = 0 if method in ("CCA", "FBCCA") else 9
-            selected = _selected(subject_rows, method, window, headband, n_calib)
-            if not selected:
-                raise ValueError(
-                    f"Brak wyniku {method}, okno {window:g} s, "
-                    f"opaska {headband} dla {subject}"
-                )
-            values.append(selected[0]["accuracy"])
-        bars = ax.bar(
-            positions + offset,
-            values,
-            width,
-            color=[METHOD_COLORS[method] for method in methods],
-            alpha=0.45 if headband == "sucha" else 0.95,
-            hatch="//" if headband == "sucha" else None,
-            label=HEADBAND_LABELS[headband],
-        )
-        _label_bars(ax, (bars,), fontsize=7, rotation=90)
-    _accuracy_line(ax)
-    ax.set_xticks(positions, [METHOD_LABELS[method] for method in methods])
-    ax.set_ylabel(f"Trafność (okno {window:g} s)")
-    ax.set_title(f"Metody odniesienia dla osoby {subject}")
-    ax.grid(axis="y", alpha=0.25)
-    ax.legend()
-    fig.tight_layout()
-    return _save(fig, output_dir, f"osoba_{subject}_slupki.png")
-
-
-def plot_subject_windows(rows, subject, output_dir, methods=METHODS, windows=WINDOWS):
-    """Plot selected methods across selected windows for one subject."""
-    subject_rows = _subject_plot_rows(rows, subject)
-    fig, ax = plt.subplots(figsize=(9, 5))
-    for method_index, method in enumerate(methods):
-        n_calib = 0 if method in ("CCA", "FBCCA") else 9
-        for headband in HEADBANDS:
-            values = []
-            for window in windows:
-                selected = _selected(
-                    subject_rows, method, window, headband, n_calib
-                )
-                if not selected:
-                    raise ValueError(
-                        f"Brak wyniku {method}, okno {window:g} s, "
-                        f"opaska {headband} dla {subject}"
-                    )
-                values.append(selected[0]["accuracy"])
-            ax.plot(
-                windows,
-                values,
-                color=METHOD_COLORS[method],
-                linestyle="-" if headband == "mokra" else "--",
-                marker="o" if headband == "mokra" else "s",
-                label=f"{METHOD_LABELS[method]}, {HEADBAND_LABELS[headband].lower()}",
-            )
-            _label_line_points(
-                ax,
-                windows,
-                values,
-                offset=(8, -10, 16, -18)[(method_index * 2 + HEADBANDS.index(headband)) % 4],
-            )
-    _accuracy_line(ax)
-    ax.set_xticks(windows, [str(w).replace(".", ",") for w in windows])
-    ax.set_xlabel("Długość okna [s]")
-    ax.set_ylabel("Trafność")
-    ax.set_title(f"Trafność metod w zależności od okna — {subject}")
-    ax.grid(True, alpha=0.25)
-    ax.legend(fontsize="small", ncol=2)
-    fig.tight_layout()
-    return _save(fig, output_dir, f"osoba_{subject}_okna.png")
-
-
-def plot_subject_spectrum(subject, output_dir, dataset_path=None):
-    """Plot the target-0 Oz spectrum for one subject, split by headband."""
-    path = (
-        Path(dataset_path)
-        if dataset_path is not None
-        else Path(path_filtered) / "dataset.npz"
-    )
-    if not path.is_file():
-        raise FileNotFoundError(f"Nie znaleziono zbioru danych do widma FFT: {path}")
-    with np.load(path) as dataset:
-        X = dataset["X"]
-        y = dataset["y"]
-        subjects = dataset["subject"]
-        headbands = dataset["headband"]
-    if X.ndim != 3 or X.shape[1:] != (8, 500):
-        raise ValueError(f"Oczekiwano X o wymiarach (próby, 8, 500), otrzymano {X.shape}")
-
-    time_window = np.hanning(X.shape[-1])
-    frequencies = np.fft.rfftfreq(X.shape[-1], d=1 / fs)
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4.5), sharey=True)
-    for ax, headband in zip(axes, (1, 0)):
-        label = "mokra" if headband == 1 else "sucha"
-        selected = (subjects == subject) & (headbands == headband) & (y == 0)
-        trials = X[selected, 5, :]
-        if len(trials) == 0:
-            raise ValueError(f"Brak prób celu 0 dla osoby {subject} i opaski {label}")
-        centered = trials - trials.mean(axis=-1, keepdims=True)
-        magnitudes = np.abs(np.fft.rfft(centered * time_window, axis=-1))
-        magnitudes *= 2 / time_window.sum()
-        ax.plot(frequencies, magnitudes.mean(axis=0), color=METHOD_COLORS["FBCCA"])
-        _label_spectrum_harmonics(ax, frequencies, magnitudes.mean(axis=0))
-        for harmonic in (9.25, 18.5, 27.75):
-            ax.axvline(harmonic, color="black", linestyle="--", linewidth=0.8)
-        ax.set_xlim(5, 50)
-        ax.set_title(f"{HEADBAND_LABELS[label]} ({len(trials)} prób)")
-        ax.set_xlabel("Częstotliwość [Hz]")
-        ax.grid(True, alpha=0.25)
-    axes[0].set_ylabel("Średnia amplituda widma FFT [jedn. względne]")
-    fig.suptitle(f"Widmo kanału Oz, cel 0 (9,25 Hz) — {subject}")
-    fig.tight_layout()
-    return _save(fig, output_dir, f"osoba_{subject}_widmo.png")
-
-
-def plot_subject(
-    subject,
-    csv_path=None,
-    dataset_path=None,
-    output_dir=None,
-    methods=METHODS,
-    windows=WINDOWS,
-):
-    """Create selected-method/window bars, window trends and spectrum for one subject."""
-    rows = _read_results(csv_path)
-    _subject_plot_rows(rows, subject)
-    target_dir = _prepare_output(output_dir)
-    bar_window = 1.0 if 1.0 in windows else windows[0]
-    return [
-        plot_subject_bars(rows, subject, target_dir, methods, bar_window),
-        plot_subject_windows(rows, subject, target_dir, methods, windows),
-        plot_subject_spectrum(subject, target_dir, dataset_path),
-        *plot_diagnostic_fft(subject, dataset_path, target_dir),
-    ]
-
-
-def plot_extreme_bars(rows, extremes, output_dir, methods=METHODS, window=1.0):
-    groups = ("najlepsze", "najgorsze", "największa_różnica")
-    fig, axes = plt.subplots(3, 3, figsize=(15, 11), sharey=True)
-    for row_index, group in enumerate(groups):
-        for col_index, person in enumerate(extremes[group]):
-            ax = axes[row_index, col_index]
-            subject = person["subject"]
-            positions = np.arange(len(methods))
-            width = 0.36
-            bar_containers = []
-            for headband_offset, headband in ((-width / 2, "sucha"), (width / 2, "mokra")):
-                values = []
-                for method in methods:
-                    n_calib = 0 if method in ("CCA", "FBCCA") else 9
-                    selected = _selected(rows, method, window, headband, n_calib)
-                    subject_row = next(
-                        (item for item in selected if item["subject"] == subject),
-                        None,
-                    )
-                    if subject_row is None:
-                        raise ValueError(f"Brak wyniku {method} dla osoby {subject}")
-                    values.append(subject_row["accuracy"])
-                bars = ax.bar(
-                    positions + headband_offset,
-                    values,
-                    width,
-                    color=[METHOD_COLORS[method] for method in methods],
-                    alpha=0.45 if headband == "sucha" else 0.95,
-                    hatch="//" if headband == "sucha" else None,
-                )
-                bar_containers.append(bars)
-            _label_bars(ax, bar_containers, fontsize=6, rotation=90)
-            _accuracy_line(ax)
-            ax.set_title(
-                f"{subject}\nFBCCA mokra/sucha: "
-                f"{person['mokra']:.0%}/{person['sucha']:.0%}"
-            )
-            ax.set_xticks(
-                positions,
-                [METHOD_LABELS[method] for method in methods],
-                rotation=30,
-                ha="right",
-            )
-            ax.grid(axis="y", alpha=0.2)
-            if col_index == 0:
-                ax.set_ylabel(f"{group.replace('_', ' ').capitalize()}\nTrafność")
-    fig.legend(
-        handles=[
-            Patch(facecolor="#666666", alpha=0.95, label="Opaska mokra"),
-            Patch(facecolor="#666666", alpha=0.45, hatch="//", label="Opaska sucha"),
-        ],
-        loc="upper center",
-        bbox_to_anchor=(0.5, 0.965),
-        ncol=2,
-    )
-    fig.suptitle(
-        f"Metody odniesienia dla osób skrajnych (okno {window:g} s)", y=0.995
-    )
-    fig.tight_layout(rect=(0, 0, 1, 0.92))
-    return _save(fig, output_dir, "skrajne_slupki.png")
-
-
-def plot_extreme_windows(
-    rows, extremes, output_dir, methods=("FBCCA", "eTRCA"), windows=WINDOWS
-):
-    groups = ("najlepsze", "najgorsze", "największa_różnica")
-    fig, axes = plt.subplots(3, 3, figsize=(15, 11), sharey=True)
-    for row_index, group in enumerate(groups):
-        for col_index, person in enumerate(extremes[group]):
-            ax = axes[row_index, col_index]
-            subject = person["subject"]
-            for headband_index, headband in enumerate(("mokra", "sucha")):
-                for method_index, method in enumerate(methods):
-                    n_calib = 0 if method in ("CCA", "FBCCA") else 9
-                    means = []
-                    for window in windows:
-                        selected = _selected(rows, method, window, headband, n_calib)
-                        subject_row = next(
-                            (item for item in selected if item["subject"] == subject),
-                            None,
-                        )
-                        if subject_row is None:
-                            raise ValueError(f"Brak wyniku {method} dla osoby {subject}")
-                        means.append(subject_row["accuracy"])
-                    linestyle = "-" if headband == "mokra" else "--"
-                    marker = "o" if headband == "mokra" else "s"
-                    ax.plot(
-                        windows,
-                        means,
-                        color=METHOD_COLORS[method],
-                        linestyle=linestyle,
-                        marker=marker,
-                        label=f"{METHOD_LABELS[method]}, {HEADBAND_LABELS[headband].lower()}",
-                    )
-                    offset = (8, -10, 16, -18)[
-                        (headband_index * len(methods) + method_index) % 4
-                    ]
-                    _label_line_points(ax, windows, means, offset=offset, fontsize=6)
-            _accuracy_line(ax)
-            ax.set_title(subject)
-            ax.set_xticks(windows, [str(w).replace(".", ",") for w in windows])
-            ax.grid(True, alpha=0.2)
-            if col_index == 0:
-                ax.set_ylabel(f"{group.replace('_', ' ').capitalize()}\nTrafność")
-            if row_index == 2:
-                ax.set_xlabel("Długość okna [s]")
-    handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", ncol=4, fontsize="small")
-    fig.suptitle("FBCCA i eTRCA dla osób skrajnych", y=1.02)
-    fig.tight_layout()
-    return _save(fig, output_dir, "skrajne_okna.png")
-
-
-def plot_extremes(
-    extremes,
-    methods=METHODS,
-    windows=WINDOWS,
-    csv_path=None,
-    dataset_path=None,
-    output_dir=None,
-):
-    """Create the three aggregate extreme-subject plots, never one per person."""
-    rows = _read_results(csv_path)
-    target_dir = _prepare_output(output_dir)
-    bar_window = 1.0 if 1.0 in windows else windows[0]
-    return [
-        plot_extreme_bars(rows, extremes, target_dir, methods, bar_window),
-        plot_extreme_windows(rows, extremes, target_dir, methods, windows),
-        plot_extreme_spectra(extremes, target_dir, dataset_path),
-        *plot_diagnostic_fft(
-            extremes["najlepsze"][0]["subject"], dataset_path, target_dir
-        ),
-    ]
-
-
-def plot_extreme_spectra(extremes, output_dir, dataset_path=None):
-    path = (
-        Path(dataset_path)
-        if dataset_path is not None
-        else Path(path_filtered) / "dataset.npz"
-    )
-    if not path.is_file():
-        raise FileNotFoundError(f"Nie znaleziono zbioru danych do widma FFT: {path}")
-    with np.load(path) as dataset:
-        X = dataset["X"]
-        y = dataset["y"]
-        subjects = dataset["subject"]
-        headbands = dataset["headband"]
-    if X.ndim != 3 or X.shape[1:] != (8, 500):
-        raise ValueError(f"Oczekiwano X o wymiarach (próby, 8, 500), otrzymano {X.shape}")
-
-    selected_people = (
-        extremes["najlepsze"][0]["subject"],
-        extremes["najgorsze"][0]["subject"],
-    )
-    time_window = np.hanning(X.shape[-1])
-    frequencies = np.fft.rfftfreq(X.shape[-1], d=1 / fs)
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5), sharey=True)
-    subject_colors = ("#1f77b4", "#d62728")
-    for ax, headband in zip(axes, (1, 0)):
-        label = "mokra" if headband == 1 else "sucha"
-        for subject_index, subject in enumerate(selected_people):
-            selected = (subjects == subject) & (headbands == headband) & (y == 0)
-            trials = X[selected, 5, :]
-            if len(trials) == 0:
-                raise ValueError(
-                    f"Brak prób celu 0 dla osoby {subject} i opaski {label}"
-                )
-            centered = trials - trials.mean(axis=-1, keepdims=True)
-            magnitudes = np.abs(np.fft.rfft(centered * time_window, axis=-1))
-            magnitudes *= 2 / time_window.sum()
-            spectrum = magnitudes.mean(axis=0)
-            ax.plot(
-                frequencies,
-                spectrum,
-                color=subject_colors[subject_index],
-                label=(
-                    f"{'Najlepsza' if subject_index == 0 else 'Najgorsza'} "
-                    f"({subject}, {len(trials)} prób)"
-                ),
-            )
-            _label_spectrum_harmonics(ax, frequencies, spectrum, subject_colors[subject_index])
-        for harmonic in (9.25, 18.5, 27.75):
-            ax.axvline(harmonic, color="black", linestyle="--", linewidth=0.8)
-        ax.set_xlim(5, 50)
-        ax.set_title(HEADBAND_LABELS[label])
-        ax.set_xlabel("Częstotliwość [Hz]")
-        ax.grid(True, alpha=0.25)
-        ax.legend(fontsize="small")
-    axes[0].set_ylabel("Średnia amplituda widma FFT [jedn. względne]")
-    fig.suptitle("Widmo kanału Oz dla celu 0 (9,25 Hz)")
-    fig.tight_layout()
-    return _save(fig, output_dir, "skrajne_widmo.png")
-
-
-def plot_all(csv_path=None, dataset_path=None, output_dir=None):
-    """Create cohort figures from the saved CSV and diagnostic FFT figures."""
-    rows = _read_results(csv_path)
-    target_dir = _prepare_output(output_dir)
-    extremes = find_extremes(rows, print_results=False)
-    return [
-        plot_window_accuracy(rows, target_dir),
-        plot_window_itr(rows, target_dir),
-        plot_method_bars(rows, target_dir),
-        plot_calibration(rows, target_dir),
-        plot_subject_fbcca(rows, target_dir),
-        plot_distribution(rows, target_dir),
-        plot_extreme_bars(rows, extremes, target_dir),
-        plot_extreme_windows(rows, extremes, target_dir),
-        plot_extreme_spectra(extremes, target_dir, dataset_path),
-        *plot_diagnostic_fft(
-            sorted({row["subject"] for row in rows})[0],
-            dataset_path,
-            target_dir,
-        ),
-    ]
-
-
-def plot_summary(
-    methods,
-    windows,
-    csv_path=None,
-    output_dir=None,
-    dataset_path=None,
-    subjects=None,
-):
-    """Create cohort-level plots for selected subjects, methods and windows."""
-    rows = _read_results(csv_path)
-    if subjects is not None:
-        selected_subjects = set(subjects)
-        rows = [row for row in rows if row["subject"] in selected_subjects]
-        if not rows:
-            raise ValueError("Brak wyników dla wybranych osób")
-    target_dir = _prepare_output(output_dir)
-    figures = [
-        _plot_window_metric(
-            rows,
-            target_dir,
-            "accuracy",
-            "okno_trafnosc.png",
-            "Średnia trafność",
-            "Trafność metod odniesienia w zależności od długości okna",
-            methods,
-            windows,
-        ),
-        _plot_window_metric(
-            rows,
-            target_dir,
-            "itr",
-            "okno_itr.png",
-            "Średnie ITR [bit/min]",
-            "Szybkość transferu informacji w zależności od długości okna",
-            methods,
-            windows,
-        ),
-        plot_method_bars(rows, target_dir, methods, windows),
-    ]
-    if 1.0 in windows:
-        figures.append(plot_calibration(rows, target_dir, methods))
-    diagnostic_subject = (
-        sorted({row["subject"] for row in rows})[0]
-        if subjects is None
-        else sorted(set(subjects))[0]
-    )
-    figures.extend(plot_diagnostic_fft(diagnostic_subject, dataset_path, target_dir))
-    return figures
+def plot_target_accuracy(df, methods, window):
+    """Trafność każdego celu (średnia po osobach ± błąd standardowy), cele od najniższej częstotliwości."""
+    order = sorted(target_freq, key=target_freq.get)
+    freqs = [target_freq[t] for t in order]
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.8), sharey=True)
+    width = 0.8 / len(methods)
+    for ax, headband in zip(axes, HEADBANDS):
+        correlations = []
+        for i, method in enumerate(methods):
+            d = df[(df.window == window) & (df.headband == headband) & (df.method == method)]
+            per_subject = d.pivot_table(index="subject", columns="target", values="accuracy")[order]
+            mean, sem = per_subject.mean(), per_subject.sem()
+            offset = (i - (len(methods) - 1) / 2) * width
+            ax.bar(np.arange(len(order)) + offset, mean, width * 0.92, yerr=sem, capsize=2,
+                   color=COLORS[method], edgecolor="white", ecolor="#555555",
+                   error_kw={"lw": 0.8}, zorder=3)
+            rho, p_value = spearmanr(freqs, mean)
+            p_text = "p < 0,001" if p_value < 0.001 else f"p = {p_value:.3f}".replace(".", ",")
+            correlations.append(f"{method} {rho:+.2f} ({p_text})".replace(".", ","))
+            print(f"{headband}, {method}: Spearman rho = {rho:+.2f}, p = {p_value:.3f}")
+        ax.set_title(f"Opaska {headband}", pad=18)
+        ax.text(0, 1.02, "korelacja Spearmana z częstotliwością: " + "; ".join(correlations),
+                transform=ax.transAxes, fontsize=8, color="#444444", va="bottom")
+        ax.set_xticks(range(len(order)))
+        ax.set_xticklabels([f"{target_freq[t]:g}\n(cel {t})".replace(".", ",") for t in order], fontsize=7.5)
+        ax.set_xlabel("Częstotliwość bodźca [Hz]")
+        _style_accuracy_axis(ax)
+    axes[0].set_ylabel(YLABELS["accuracy"])
+    return _finish(fig, "target_accuracy", "Trafność w zależności od celu (częstotliwości bodźca)",
+                   methods, "bar", f"średnia po wszystkich osobach ± błąd standardowy; okno {window} s")
