@@ -6,31 +6,21 @@ from scipy.linalg import eigh
 N_TARGETS = 12
 
 
-def make_templates(X_cal, y_cal):
+def make_templates(calibration_signals, calibration_labels):
     """Average calibration trials into one channel-by-time template per target."""
-    X_cal = np.asarray(X_cal)
-    y_cal = np.asarray(y_cal)
-    if X_cal.ndim != 3 or y_cal.ndim != 1 or len(X_cal) != len(y_cal):
-        raise ValueError("X_cal and y_cal must have shapes (trials, channels, samples) and (trials,)")
-    if not np.array_equal(np.unique(y_cal), np.arange(N_TARGETS)):
-        raise ValueError("Calibration data must contain all target labels 0 through 11")
     return np.stack(
-        [X_cal[y_cal == target].mean(axis=0) for target in range(N_TARGETS)]
+        [np.asarray(calibration_signals)[np.asarray(calibration_labels) == target].mean(axis=0)
+         for target in range(N_TARGETS)]
     )
 
 
-def trca_filters(X_cal, y_cal):
+def trca_filters(calibration_signals, calibration_labels):
     """Compute each target's leading generalized TRCA eigenvector."""
-    X_cal = np.asarray(X_cal)
-    y_cal = np.asarray(y_cal)
-    if X_cal.ndim != 3 or y_cal.ndim != 1 or len(X_cal) != len(y_cal):
-        raise ValueError("X_cal and y_cal must have shapes (trials, channels, samples) and (trials,)")
-    if not np.array_equal(np.unique(y_cal), np.arange(N_TARGETS)):
-        raise ValueError("Calibration data must contain all target labels 0 through 11")
-
-    filters = np.empty((X_cal.shape[1], N_TARGETS), dtype=float)
+    calibration_signals = np.asarray(calibration_signals)
+    calibration_labels = np.asarray(calibration_labels)
+    filters = np.empty((calibration_signals.shape[1], N_TARGETS), dtype=float)
     for target in range(N_TARGETS):
-        trials = X_cal[y_cal == target]
+        trials = calibration_signals[calibration_labels == target]
         centered = trials - trials.mean(axis=-1, keepdims=True)
         within_trial = np.einsum("ict,idt->cd", centered, centered)
         summed_trials = centered.sum(axis=0)
@@ -42,14 +32,7 @@ def trca_filters(X_cal, y_cal):
 
 
 def _pearson_correlation(first, second):
-    first = first.ravel()
-    second = second.ravel()
-    first = first - first.mean()
-    second = second - second.mean()
-    denominator = np.linalg.norm(first) * np.linalg.norm(second)
-    if denominator == 0:
-        return 0.0
-    return float(np.dot(first, second) / denominator)
+    return float(np.corrcoef(np.asarray(first).ravel(), np.asarray(second).ravel())[0, 1])
 
 
 def trca_predict(trial, templates, filters):

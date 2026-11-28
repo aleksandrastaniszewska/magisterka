@@ -8,11 +8,11 @@ from .config import path_filtered
 
 
 def build_dataset(mat_files):
-    all_signals = []
-    all_labels = []
-    all_subjects = []
-    all_headbands = []
-    all_blocks = []
+    signals = []
+    labels = []
+    subjects = []
+    headbands = []
+    blocks = []
 
     for file in mat_files:
         mat = sio.loadmat(file)
@@ -26,30 +26,26 @@ def build_dataset(mat_files):
         for headband in range(n_headbands):
             for block in range(n_blocks):
                 for target in range(n_targets):
-                    all_signals.append(data[:, :, headband, block, target])
-                    all_labels.append(target)
-                    all_subjects.append(subject_id)
-                    all_headbands.append(headband)
-                    all_blocks.append(block)
+                    signals.append(data[:, :, headband, block, target])
+                    labels.append(target)
+                    subjects.append(subject_id)
+                    headbands.append(headband)
+                    blocks.append(block)
 
-    X = (
-        np.stack(all_signals)
-        if all_signals
-        else np.empty((0, 8, 500))
-    )
-    y = np.asarray(all_labels)
-    subject = np.asarray(all_subjects)
-    headband = np.asarray(all_headbands)
-    block = np.asarray(all_blocks)
+    signal_array = np.stack(signals)
+    label_array = np.asarray(labels)
+    subject = np.asarray(subjects)
+    headband = np.asarray(headbands)
+    block = np.asarray(blocks)
 
     os.makedirs(path_filtered, exist_ok=True)
     np.savez(
         os.path.join(path_filtered, "dataset.npz"),
-        X=X,
-        y=y,
+        X=signal_array,
+        y=label_array,
         subject=subject,
         headband=headband,
         block=block,
     )
 
-    return X, y, subject, headband, block
+    return signal_array, label_array, subject, headband, block
