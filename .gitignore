@@ -16,3 +16,4 @@ models/
 results/figures/
 results/*_przed.csv
 results/summary_baselines.csv
+results/network_proba.csv

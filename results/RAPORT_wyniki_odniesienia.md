@@ -1,167 +1,100 @@
-# Raport wyników odniesienia
+# Raport: wyniki metod odniesienia
 
-## Kontrole A–C
+Zbiór SSVEP z 102 osobami, 12 bodźców, opaska mokra i sucha
+(https://doi.org/10.6084/m9.figshare.13560281). Poziom losowy: 8,3%.
 
-| Kontrola | Status | Szczegóły |
-|---|---|---|
-| A: liczba wierszy 18360 | PASS | — |
-| A: każdy wymagany klucz dokładnie raz | PASS | — |
-| A: 102 osoby, 2 opaski, 5 okien | PASS | — |
-| A: brak NaN/Inf | PASS | — |
-| A: trafność w [0, 1] | PASS | — |
-| A: ITR nieujemny i zero przy trafności <= 1/12 | PASS | — |
-| B: powtarzalność (seed 20261123) | PASS | Osoby: S005, S058, S092 |
-| C1 wszystkie średnie > 8,3% | PASS | — |
-| C2 trafność rośnie z długością okna | WARN | Spadek TRCA/eTRCA między 1,5 a 2 s na suchej opasce; nie występuje w CCA/FBCCA; regularyzacja bez wpływu; okno 1,86 s (koniec stymulacji) w większości usuwa spadek; prawdopodobna przyczyna: zakłócenia w ostatnich 0,14 s próby. |
-| C3 FBCCA >= CCA (tolerancja 0,1 p.p.) | PASS | — |
-| C4 eTRCA >= TRCA | PASS | — |
-| C5 TRCA/eTRCA rosną z kalibracją | PASS | — |
-| C6 sucha < mokra dla każdej metody i okna | PASS | — |
+## Najważniejsze wnioski
 
-## Wyniki zbiorcze (D)
+- Z kalibracją (4 bloki) eTRCA jest wyraźnie lepsza od FBCCA w krótkich oknach.
+- Na suchej opasce przy długich oknach jest odwrotnie: FBCCA bez kalibracji wygrywa
+  (przy 1,5 s różnica nie jest istotna statystycznie, przy 2 s jest). eTRCA wypada gorzej
+  niż FBCCA u 57 osób przy 1,5 s i u 69 przy 2 s.
+- Sucha opaska daje niższą trafność niż mokra dla każdej metody i okna.
+- FBCCA daje niewielki zysk względem CCA; po korekcie istotny tylko dla mokrej opaski przy 1 s.
 
-| Metoda | Okno [s] | Opaska | Trafność (średnia ± SD) | ITR [bit/min] |
-|---|---:|---|---:|---:|
-| CCA | 0.25 | mokra | 16.577% ± 5.974% | 5.504 |
-| CCA | 0.25 | sucha | 12.827% ± 4.974% | 2.446 |
-| CCA | 0.5 | mokra | 39.796% ± 18.456% | 38.334 |
-| CCA | 0.5 | sucha | 27.525% ± 16.626% | 19.506 |
-| CCA | 1 | mokra | 67.876% ± 21.379% | 69.280 |
-| CCA | 1 | sucha | 50.564% ± 25.670% | 43.440 |
-| CCA | 1.5 | mokra | 79.232% ± 19.379% | 68.911 |
-| CCA | 1.5 | sucha | 64.600% ± 25.426% | 49.508 |
-| CCA | 2 | mokra | 84.085% ± 17.140% | 61.304 |
-| CCA | 2 | sucha | 70.564% ± 24.368% | 45.997 |
-| FBCCA | 0.25 | mokra | 16.724% ± 6.671% | 5.959 |
-| FBCCA | 0.25 | sucha | 12.794% ± 5.198% | 2.542 |
-| FBCCA | 0.5 | mokra | 41.912% ± 19.183% | 42.524 |
-| FBCCA | 0.5 | sucha | 28.807% ± 17.511% | 21.611 |
-| FBCCA | 1 | mokra | 70.082% ± 21.118% | 73.376 |
-| FBCCA | 1 | sucha | 52.377% ± 25.990% | 46.293 |
-| FBCCA | 1.5 | mokra | 80.833% ± 18.350% | 71.256 |
-| FBCCA | 1.5 | sucha | 65.907% ± 25.569% | 51.383 |
-| FBCCA | 2 | mokra | 85.498% ± 15.950% | 63.075 |
-| FBCCA | 2 | sucha | 72.279% ± 24.137% | 48.019 |
-| TRCA | 0.25 | mokra | 62.337% ± 26.397% | 125.250 |
-| TRCA | 0.25 | sucha | 38.725% ± 24.644% | 56.423 |
-| TRCA | 0.5 | mokra | 76.389% ± 24.263% | 134.249 |
-| TRCA | 0.5 | sucha | 54.739% ± 28.496% | 78.262 |
-| TRCA | 1 | mokra | 85.866% ± 18.422% | 108.434 |
-| TRCA | 1 | sucha | 69.690% ± 31.308% | 81.319 |
-| TRCA | 1.5 | mokra | 90.114% ± 15.981% | 88.860 |
-| TRCA | 1.5 | sucha | 77.042% ± 26.906% | 70.073 |
-| TRCA | 2 | mokra | 90.686% ± 15.437% | 71.839 |
-| TRCA | 2 | sucha | 69.199% ± 32.683% | 49.172 |
-| eTRCA | 0.25 | mokra | 69.608% ± 23.821% | 149.207 |
-| eTRCA | 0.25 | sucha | 47.549% ± 24.418% | 77.512 |
-| eTRCA | 0.5 | mokra | 80.882% ± 19.713% | 144.535 |
-| eTRCA | 0.5 | sucha | 62.500% ± 28.235% | 96.762 |
-| eTRCA | 1 | mokra | 89.624% ± 13.995% | 115.798 |
-| eTRCA | 1 | sucha | 73.938% ± 28.524% | 87.639 |
-| eTRCA | 1.5 | mokra | 91.748% ± 13.189% | 91.066 |
-| eTRCA | 1.5 | sucha | 78.922% ± 26.759% | 73.154 |
-| eTRCA | 2 | mokra | 93.709% ± 11.694% | 75.848 |
-| eTRCA | 2 | sucha | 76.634% ± 27.023% | 55.498 |
+## Jak liczono
 
-## Testy statystyczne (E)
+- Okno zaczyna się 0,64 s od początku próby (0,5 s przed bodźcem i 0,14 s opóźnienia wzrokowego).
+- Filtr przyczynowy: Butterworth 4. rzędu 6–50 Hz i filtr wycinający 50 Hz, stosowane od
+  początku próby do końca okna. Wynik nie korzysta z sygnału po oknie.
+- CCA: 3 harmoniczne. FBCCA: 3 pasma (dolne granice 6, 14, 22 Hz, górna 50 Hz).
+- TRCA i eTRCA: kalibracja i test w obrębie jednej osoby i opaski. Walidacja krzyżowa po blokach:
+  k kolejnych bloków do kalibracji, przesuwanych cyklicznie po 10 pozycjach, test na pozostałych.
+- CCA i FBCCA: wszystkie 120 prób (nie mają kalibracji).
+- ITR [bit/min]: wzór Wolpawa, czas wyboru = okno + 0,5 s; liczony dla każdej osoby, potem uśredniony.
 
-Istotne porównania po poprawce Holma przy α=0,05: **13/20**. Szczegóły w [stats_baselines.csv](./stats_baselines.csv).
+## Wyniki (TRCA i eTRCA: 4 bloki kalibracji)
 
-## Wykresy (F–G)
+| Metoda | Okno [s] | Mokra: trafność ± SD [%] | Mokra: ITR | Sucha: trafność ± SD [%] | Sucha: ITR |
+|---|---:|---:|---:|---:|---:|
+| CCA | 0,5 | 37,4 ± 16,9 | 33,3 | 25,0 ± 15,2 | 15,8 |
+| CCA | 1,0 | 66,5 ± 21,7 | 66,9 | 47,8 ± 25,3 | 39,4 |
+| CCA | 1,5 | 78,6 ± 19,7 | 68,0 | 62,2 ± 25,4 | 46,3 |
+| CCA | 2,0 | 84,3 ± 17,2 | 61,6 | 70,1 ± 24,6 | 45,5 |
+| FBCCA | 0,5 | 37,9 ± 17,2 | 34,4 | 24,6 ± 15,3 | 15,4 |
+| FBCCA | 1,0 | 68,4 ± 21,4 | 70,2 | 48,9 ± 25,8 | 41,2 |
+| FBCCA | 1,5 | 80,4 ± 18,2 | 70,4 | 63,5 ± 25,6 | 48,1 |
+| FBCCA | 2,0 | 85,5 ± 15,7 | 63,0 | 71,6 ± 24,6 | 47,4 |
+| TRCA | 0,5 | 64,5 ± 24,8 | 97,7 | 37,1 ± 26,0 | 40,7 |
+| TRCA | 1,0 | 76,1 ± 23,8 | 87,9 | 45,7 ± 30,1 | 40,4 |
+| TRCA | 1,5 | 82,5 ± 21,2 | 75,8 | 51,6 ± 31,2 | 37,1 |
+| TRCA | 2,0 | 85,2 ± 19,7 | 64,3 | 54,6 ± 31,7 | 32,7 |
+| eTRCA | 0,5 | 74,2 ± 21,3 | 122,8 | 45,8 ± 27,1 | 57,0 |
+| eTRCA | 1,0 | 83,3 ± 18,3 | 100,9 | 54,4 ± 29,6 | 52,3 |
+| eTRCA | 1,5 | 87,7 ± 15,9 | 83,2 | 60,4 ± 30,1 | 46,9 |
+| eTRCA | 2,0 | 89,7 ± 14,4 | 69,5 | 63,5 ± 30,0 | 40,7 |
 
-- `figures/okno_trafnosc.png`
-- `figures/okno_itr.png`
-- `figures/slupki_metody.png`
-- `figures/kalibracja.png`
-- `figures/osoby_fbcca.png`
-- `figures/rozklad.png`
-- `figures/skrajne_slupki.png`
-- `figures/skrajne_okna.png`
-- `figures/skrajne_widmo.png`
-- `figures/wyniki_interaktywne.html`
+## Liczba bloków kalibracji (okno 1 s, trafność w %)
 
-## Osoby skrajne z find_extremes()
+| Metoda | Opaska | 2 bloki | 4 bloki | 6 bloków | 9 bloków |
+|---|---|---:|---:|---:|---:|
+| TRCA | mokra | 61,2 | 76,1 | 81,6 | 85,4 |
+| TRCA | sucha | 31,0 | 45,7 | 53,3 | 60,3 |
+| eTRCA | mokra | 74,1 | 83,3 | 86,6 | 88,9 |
+| eTRCA | sucha | 40,6 | 54,4 | 61,2 | 67,6 |
 
-- **najlepsze:** S038 (mokra 99.17%, sucha 99.17%), S069 (mokra 100.00%, sucha 98.33%), S087 (mokra 99.17%, sucha 95.83%)
-- **najgorsze:** S076 (mokra 29.17%, sucha 8.33%), S042 (mokra 26.67%, sucha 16.67%), S047 (mokra 30.83%, sucha 15.83%)
-- **największa różnica:** S044 (mokra 80.83%, sucha 16.67%), S045 (mokra 69.17%, sucha 9.17%), S080 (mokra 95.00%, sucha 35.00%)
+## Testy statystyczne
 
-## Założenia
+Test Wilcoxona dla par osób, korekta Holma po wszystkich 40 testach, α = 0,05.
+Wartości to średnia różnica w punktach procentowych (pierwsza metoda lub opaska minus druga);
+gwiazdka oznacza istotność. Istotnych: 32/40.
 
-- FBCCA: wariant 3-pasmowy, pasma do 50 Hz.
-- ITR: wzór Wolpawa, czas wyboru T = długość okna + 0,5 s.
-- Kalibracja TRCA/eTRCA: bloki 0…k−1; test na pozostałych blokach.
-- Dla porównania CCA/FBCCA przy k kalibracji użyto tych samych bloków testowych.
-- Przy trafności ≤1/12 ITR wynosi 0.
+| Porównanie | Opaska | 0,5 s | 1,0 s | 1,5 s | 2,0 s |
+|---|---|---:|---:|---:|---:|
+| FBCCA vs CCA | mokra | +0,6 | +1,8 * | +1,7 | +1,2 |
+| FBCCA vs CCA | sucha | −0,4 | +1,1 | +1,2 | +1,5 |
+| eTRCA vs TRCA | mokra | +9,7 * | +7,1 * | +5,2 * | +4,5 * |
+| eTRCA vs TRCA | sucha | +8,7 * | +8,8 * | +8,8 * | +8,9 * |
+| eTRCA vs FBCCA | mokra | +36,3 * | +14,9 * | +7,3 * | +4,2 * |
+| eTRCA vs FBCCA | sucha | +21,2 * | +5,5 * | −3,1 | −8,1 * |
+| mokra vs sucha (CCA) | obie | +12,3 * | +18,8 * | +16,4 * | +14,2 * |
+| mokra vs sucha (FBCCA) | obie | +13,3 * | +19,5 * | +16,9 * | +13,9 * |
+| mokra vs sucha (TRCA) | obie | +27,4 * | +30,5 * | +30,9 * | +30,6 * |
+| mokra vs sucha (eTRCA) | obie | +28,5 * | +28,8 * | +27,3 * | +26,2 * |
 
-## Diagnoza spadku przy długim oknie
+## Zmiana względem poprzedniej wersji raportu
 
-Okna i metody pozostały bez zmian. Poniższe analizy diagnostyczne nie zostały
-wpisane do CSV bazowego ani nie zmieniają ustawień domyślnych.
+Wcześniej filtr dwukierunkowy działał na całej próbie przed wycięciem okna, więc krótkie okna
+korzystały z późniejszego sygnału. Przy 9 blokach kalibracji test miał tylko 12 prób na osobę.
+Po zmianie filtra i sposobu walidacji wyniki są niższe, najbardziej dla TRCA i eTRCA na suchej
+opasce. Obie zmiany wprowadzono razem, więc różnicy nie da się przypisać do jednej z nich.
+Dawny spadek TRCA/eTRCA między 1,5 a 2 s na suchej opasce już nie występuje.
 
-### 1. TRCA/eTRCA na suchej opasce: 1,5 s → 2 s
+Uwaga o filtrowaniu: filtr dwukierunkowy na sygnale uciętym na końcu okna silnie zaniża wyniki
+TRCA (efekty brzegowe), dlatego nie nadaje się do tej oceny.
 
-| Metoda | k kalibracji | 1,5 s | 2 s | Zmiana (p.p.) | Spadek osób | Wzrost osób |
-|---|---:|---:|---:|---:|---:|---:|
-| TRCA | 2 | 48,856% | 39,869% | −8,99 | 60 | 36 |
-| TRCA | 4 | 63,725% | 54,548% | −9,18 | 51 | 39 |
-| TRCA | 6 | 69,158% | 63,521% | −5,64 | 44 | 37 |
-| TRCA | 9 | 77,042% | 69,199% | −7,84 | 43 | 19 |
-| eTRCA | 2 | 58,721% | 51,338% | −7,38 | 48 | 42 |
-| eTRCA | 4 | 70,003% | 64,719% | −5,28 | 45 | 41 |
-| eTRCA | 6 | 74,449% | 70,935% | −3,51 | 38 | 39 |
-| eTRCA | 9 | 78,922% | 76,634% | −2,29 | 29 | 24 |
+## Ograniczenia
 
-### 2. CCA/FBCCA na suchej opasce: 1,5 s → 2 s
+- Próby z tej samej sesji: walidacja po blokach nie mówi, jak metoda zadziała innego dnia.
+- W rotacjach blok testowy bywa wcześniejszy niż kalibracyjny, inaczej niż w użyciu na żywo.
+- FBCCA ma bank filtrów, TRCA i eTRCA nie. Próba na 17 osobach (co szósta) nie pokazała
+  wyraźnego zysku z dodania banku do eTRCA.
+- Kolejność opasek: opis impedancji w Readme zbioru podaje 1 = mokra, 2 = sucha, a impedancje
+  w pliku wskazują odwrotnie dla indeksów (mediana ok. 147 i 15). W kodzie indeks 0 = sucha.
 
-| Metoda | n_calib | 1,5 s | 2 s | Zmiana (p.p.) | Spadek osób | Wzrost osób |
-|---|---:|---:|---:|---:|---:|---:|
-| CCA | 0 | 64,600% | 70,564% | +5,96 | 4 | 89 |
-| CCA | 2 | 63,971% | 70,108% | +6,14 | 7 | 87 |
-| CCA | 4 | 63,698% | 69,867% | +6,17 | 9 | 85 |
-| CCA | 6 | 63,031% | 69,444% | +6,41 | 7 | 79 |
-| CCA | 9 | 65,441% | 71,569% | +6,13 | 15 | 48 |
-| FBCCA | 0 | 65,907% | 72,279% | +6,37 | 7 | 92 |
-| FBCCA | 2 | 65,696% | 71,916% | +6,22 | 7 | 90 |
-| FBCCA | 4 | 65,686% | 71,814% | +6,13 | 10 | 83 |
-| FBCCA | 6 | 65,645% | 71,732% | +6,09 | 14 | 79 |
-| FBCCA | 9 | 66,585% | 74,428% | +7,84 | 7 | 58 |
+## Pliki
 
-### 3. Rozkład zmian TRCA, k=9
-
-| Spadek >10 p.p. | Jakikolwiek spadek | Wzrost | Bez zmiany | Średnia zmiana | Mediana zmiany |
-|---:|---:|---:|---:|---:|---:|
-| 26/102 | 43/102 | 19/102 | 40/102 | −7,84 p.p. | 0,00 p.p. |
-
-### 4. Odchylenie standardowe suchego sygnału w odcinkach 0,25 s
-
-SD liczono w czasie na próbę i kanał, po czym uśredniono po próbach i kanałach.
-
-| Odcinek [s] | Zakres próbek | Średnie SD | Mediana SD |
-|---|---:|---:|---:|
-| 0,00–0,25 | 0–61 | 10,4877 | 8,9067 |
-| 0,25–0,50 | 62–124 | 10,5994 | 8,9244 |
-| 0,50–0,75 | 125–187 | 10,3984 | 8,7773 |
-| 0,75–1,00 | 188–249 | 10,2993 | 8,7001 |
-| 1,00–1,25 | 250–311 | 10,0478 | 8,6534 |
-| 1,25–1,50 | 312–374 | 9,9566 | 8,6189 |
-| 1,50–1,75 | 375–437 | 10,0547 | 8,6966 |
-| 1,75–2,00 | 438–499 | 11,5176 | 9,2701 |
-
-Ostatni odcinek ma SD 1,118× mediany wcześniejszych odcinków i 1,145× poprzedniego odcinka.
-
-### 5. Okno 1,86 s (465 próbek), k=9
-
-| Metoda | 1,5 s | 1,86 s | 2 s | Zmiana 1,86–1,5 s | Zmiana 2–1,5 s | Osoby z wynikiem ≥ przy 1,5 s |
-|---|---:|---:|---:|---:|---:|---:|
-| TRCA | 77,042% | 74,837% | 69,199% | −2,21 p.p. | −7,84 p.p. | 59/102 |
-| eTRCA | 78,922% | 80,147% | 76,634% | +1,23 p.p. | −2,29 p.p. | 64/102 |
-
-### 6. Regularyzacja TRCA przy 2 s, k=9
-
-| Bez regularyzacji | Z regularyzacją | Różnica | Osoby ze zmianą | Mediana kondycji Q | Maksymalna kondycja Q |
-|---:|---:|---:|---:|---:|---:|
-| 69,199% | 69,199% | 0,000 p.p. | 0/102 | 412 | 1,31×10⁶ |
-
-**Wniosek diagnostyczny:** regularyzacja nie zmieniła wyników. Krótsze okno 1,86 s w większości usuwa spadek, a wzrost SD w ostatnim odcinku jest umiarkowany. Najbardziej prawdopodobnym wyjaśnieniem pozostają zakłócenia w ostatnich 0,14 s próby; jest to hipoteza zgodna z pomiarami, nie dowód przyczynowy.
-
+- `baselines.csv` — wynik każdej osoby, opaski, okna, metody i liczby bloków.
+- `stats_baselines.csv` — testy statystyczne.
+- `target_accuracy.csv` — trafność każdego celu (CCA, FBCCA, okno 1 s).
+- `figures/` — wykresy (tworzone przez `python main.py`, poza repozytorium).

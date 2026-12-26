@@ -38,6 +38,12 @@ def fbcca_scores(signals, freqs, fs, n_harmonics=3, n_bands=DEFAULT_FBCCA_BANDS,
     return fbcca_scores_from_bands(bands, freqs, fs, n_harmonics, n_samples)
 
 
+def fbcca_window_scores(epochs, onset, freqs, fs, n_harmonics=3):
+    """Krok 1 + krok 2 dla prób uciętych na końcu okna (filter_window); okno zaczyna się od onset."""
+    bands = filter_bank(epochs, fs)[..., onset:]
+    return fbcca_scores_from_bands(bands, freqs, fs, n_harmonics)
+
+
 def fbcca_predict(signals, freqs, fs, n_harmonics=3):
     """Krok 3: wybiera cel z najwyzszym wynikiem."""
     return np.argmax(fbcca_scores(signals, freqs, fs, n_harmonics), axis=1)

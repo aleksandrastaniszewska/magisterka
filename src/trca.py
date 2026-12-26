@@ -35,6 +35,29 @@ def _pearson_correlation(first, second):
     return float(np.corrcoef(np.asarray(first).ravel(), np.asarray(second).ravel())[0, 1])
 
 
+def etrca_predict_many(trials, templates, filters):
+    """To samo co etrca_predict, ale dla wielu prób naraz."""
+    def normalize(values):
+        values = values.reshape(len(values), -1)
+        values = values - values.mean(axis=1, keepdims=True)
+        return values / np.linalg.norm(values, axis=1, keepdims=True)
+
+    projected = normalize(np.einsum("cf,nct->nft", filters, trials, optimize=True))
+    references = normalize(np.einsum("cf,kct->kft", filters, templates, optimize=True))
+    return np.argmax(projected @ references.T, axis=1)
+
+
+def trca_predict_many(trials, templates, filters):
+    """To samo co trca_predict (osobny filtr dla każdego celu), ale dla wielu prób naraz."""
+    projected = np.einsum("ck,nct->nkt", filters, trials, optimize=True)
+    references = np.einsum("ck,kct->kt", filters, templates, optimize=True)
+    projected = projected - projected.mean(axis=-1, keepdims=True)
+    references = references - references.mean(axis=-1, keepdims=True)
+    scores = np.einsum("nkt,kt->nk", projected, references, optimize=True)
+    scores /= np.linalg.norm(projected, axis=-1) * np.linalg.norm(references, axis=-1)
+    return np.argmax(scores, axis=1)
+
+
 def trca_predict(trial, templates, filters):
     """Predict a target from target-specific spatially filtered correlations."""
     trial = np.asarray(trial)

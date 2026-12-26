@@ -1,13 +1,15 @@
 # Uruchom: python main.py  (program zapyta, co chcesz zrobić)
+import os
+import subprocess
+import sys
 from pathlib import Path
 
-import numpy as np
-
 from src import plots
-from src.config import mat_files_filtered, path_filtered, target_freq
+from src.config import path_raw, path_filtered, target_freq
 from src.dataset import build_dataset
-from src.evaluate import CALIBRATION_BLOCKS, evaluate_baselines
-from src.preprocessing import read_file
+from src.evaluate import CALIBRATION_BLOCKS, evaluate_baselines, find_missing_subjects
+from src.preprocessing import filter as filter_eeg
+from src.stats import calculate_statistics
 
 DATASET_PATH = Path(path_filtered) / "dataset.npz"
 
@@ -72,15 +74,22 @@ def ensure_dataset():
     if DATASET_PATH.is_file():
         return DATASET_PATH
     print("Brak dataset.npz, buduję z plików .mat (to trwa, ale tylko raz)...")
-    read_file(path_filtered, mat_files_filtered)
-    build_dataset(mat_files_filtered)
+    raw = sorted(Path(path_raw).glob("S[0-9][0-9][0-9].mat"))
+    filtered = Path(path_filtered)
+    if raw:
+        filter_eeg([p for p in raw if not (filtered / p.name).is_file()])
+    files = [filtered / p.name for p in raw] or sorted(filtered.glob("S*.mat"))
+    if not files:
+        raise FileNotFoundError("Brak plików EEG Sxxx.mat")
+    build_dataset(files)
     return DATASET_PATH
 
 
 def list_subjects():
-    ensure_dataset()
-    with np.load(DATASET_PATH) as d:
-        return sorted(np.unique(d["subject"]).tolist())
+    subjects = sorted(p.stem for p in Path(path_raw).glob("S[0-9][0-9][0-9].mat"))
+    if not subjects:
+        raise FileNotFoundError(f"Brak surowych plików EEG Sxxx.mat w {path_raw}")
+    return subjects
 
 
 def run_evaluation():
@@ -94,18 +103,18 @@ def run_evaluation():
 
     if plots.CSV_PATH.is_file():
         df = plots.load_results()
-        already_done = df.groupby("subject").apply(
-            lambda group: set(methods) <= set(group.method) and set(windows) <= set(group.window),
-            include_groups=False,
-        )
-        to_compute = [subject for subject in subjects if not already_done.get(subject, False)]
+        to_compute = find_missing_subjects(df, subjects, methods, windows)
     else:
         to_compute = subjects
     if not to_compute:
         print("Wszystkie wybrane wyniki już są w CSV, pomijam liczenie.")
         return
     print(f"Liczę: {len(to_compute)} z {len(subjects)} wybranych osób.")
-    evaluate_baselines(str(DATASET_PATH), windows=windows, subjects=to_compute, methods=methods)
+    evaluate_baselines(to_compute, windows=windows, methods=methods)
+    if find_missing_subjects(plots.load_results(), all_subjects, plots.METHODS, plots.WINDOWS):
+        print("Statystyki pominięte: brakuje części wyników (policz wszystkie osoby, metody i okna).")
+    else:
+        print(f"Zapisano statystyki: {calculate_statistics()[1]}")
 
 
 def run_plots():
@@ -117,7 +126,7 @@ def run_plots():
     subjects_in_csv = sorted(df.subject.unique().tolist())
 
     if ask_choice("Usunąć stare wykresy z results/figures przed rysowaniem?",
-                  {1: "tak", 2: "nie"}, 1) == "1":
+                  {1: "tak", 2: "nie"}, 2) == "1":
         print(f"Usunięto starych wykresów: {plots.clear_figures()}")
 
     scope = ask_choice("Wykresy dla kogo?", {
@@ -126,6 +135,7 @@ def run_plots():
         3: "najlepsze i najgorsze osoby obok siebie (z celami i widmami FFT)",
         4: "osoby z największą różnicą między metodami obok siebie",
         5: "widmo FFT osoby dla wybranego celu",
+        7: "trafność każdej osoby dla całej puli oraz podział bloków",
         6: "trafność każdego celu (po wszystkich osobach)",
     }, 1)
     saved_paths = []
@@ -140,7 +150,7 @@ def run_plots():
         target_df = plots.load_target_accuracy(window, methods)
         if target_df is None:
             print("Liczę trafność celów dla wszystkich osób (jednorazowo, wynik zapisze się w CSV)...")
-            target_df = plots.compute_target_accuracy(ensure_dataset(), window, methods)
+            target_df = plots.compute_target_accuracy(list_subjects(), window, methods)
         else:
             print("Używam policzonych wcześniej wyników z results/target_accuracy.csv.")
         saved_paths.append(plots.plot_target_accuracy(target_df, methods, window))
@@ -152,7 +162,12 @@ def run_plots():
                            {b: f"{b} bloków" for b in CALIBRATION_BLOCKS}, 4))
         reference_window = 1.0 if 1.0 in windows else windows[-1]
 
-        if scope == "1":
+        df = df[df.window.isin(windows)]
+        if scope == "7":
+            saved_paths.append(plots.plot_block_split(k))
+            for window in windows:
+                saved_paths.append(plots.plot_subject_pool(df, methods, window, k))
+        elif scope == "1":
             kinds = ask_multiple("Które wykresy?", ["accuracy", "itr", "calibration", "distribution"])
             if "accuracy" in kinds:
                 saved_paths.append(plots.plot_window_curve(df, "accuracy", methods, k))
@@ -172,7 +187,7 @@ def run_plots():
             print("Wczytuję próby wybranych osób z dataset.npz...")
             trials = plots.load_subject_trials(ensure_dataset(), all_ids)
             targets = {
-                subject: plots.find_best_worst_targets(trials, subject, reference_window)
+                subject: plots.find_best_worst_targets(subject, reference_window)
                 for subject in all_ids
             }
             titles = {"best": "Najlepsze osoby", "worst": "Najgorsze osoby"}
@@ -207,16 +222,35 @@ def run_plots():
         print(f"  {path}")
 
 
+def run_training():
+    """Pyta o zakres i uruchamia trening sieci (src/train.py)."""
+    window = ask_choice("Które okno [s]?", {w: f"{w} s" for w in plots.WINDOWS}, 1.0)
+    scope = ask_choice("Ile trenować?", {
+        1: "krótka próba: opaska mokra, 1 grupa z 5 (sprawdza, czy wszystko działa)",
+        2: "całość: obie opaski, 5 grup (długo)",
+    }, 1)
+    arguments = ["--window", window]
+    if scope == "1":
+        arguments += ["--headbands", "mokra", "--folds", "0", "--output", "results/network_proba.csv"]
+    if sys.platform == "darwin":  # Mac nie zaśnie, dopóki trwa trening
+        subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+    from src import train  # import tutaj, żeby reszta menu działała bez torch
+    train.main(arguments)
+
+
 def main():
     has_results = plots.CSV_PATH.is_file()
     options = {1: "przeliczyć dane (metody odniesienia -> results/baselines.csv)",
              2: "narysować wykresy z istniejących wyników",
-             3: "przeliczyć, a potem narysować wykresy"}
+             3: "przeliczyć, a potem narysować wykresy",
+               4: "trenować sieć neuronową"}
     choice = ask_choice("Co chcesz zrobić?", options, 2 if has_results else 3)
     if choice in ("1", "3"):
         run_evaluation()
     if choice in ("2", "3"):
         run_plots()
+    if choice == "4":
+        run_training()
 
 
 if __name__ == "__main__":

@@ -6,6 +6,8 @@ path_filtered = os.path.join(current_dir, "filtered_data")
 mat_files_raw = []
 mat_files_filtered = []
 n_harmonics = 3 #ile harmonicznych uwzględniamy w referencji
+WINDOWS = (0.5, 1.0, 1.5, 2.0)
+ONSET = 160 #początek okna w próbie: 0,5 s przed bodźcem + 0,14 s opóźnienia wzrokowego
 fs = 250 #w pracy napisali, że zdownsamplowali do 250Hz
 # dataset.npz: global std X: sucha (headband 0) 42.4967, mokra (1) 10.4376;
 # średnia std na próbę/kanał: sucha 10.9337, mokra 9.7329.

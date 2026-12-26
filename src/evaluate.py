@@ -5,9 +5,10 @@ import numpy as np
 import pandas as pd
 
 from .cca import cca_scores
-from .config import current_dir, fs, n_harmonics, target_freq
-from .fbcca import DEFAULT_FBCCA_BANDS, fbcca_scores_from_bands, filter_bank
-from .trca import etrca_predict, make_templates, trca_filters, trca_predict
+from .config import ONSET, WINDOWS, current_dir, fs, n_harmonics, target_freq
+from .fbcca import fbcca_window_scores
+from .preprocessing import filter_window, load_raw_subject
+from .trca import etrca_predict_many, make_templates, trca_filters, trca_predict_many
 
 
 CALIBRATION_BLOCKS = (2, 4, 6, 9)
@@ -41,102 +42,107 @@ def _append_result(rows, subject, headband, window, method, n_calib, truth, pred
     })
 
 
-def _evaluate_subject(signals, labels, subjects, headbands, blocks, subject_id, windows, methods):
-    rows = []
-    for headband_id in (0, 1):
-        selected = (subjects == subject_id) & (headbands == headband_id)
-        subject_signals = signals[selected]
-        subject_labels = labels[selected]
-        subject_blocks = blocks[selected]
+def block_splits(blocks, n_calib):
+    """Walidacja krzyżowa po blokach: kalibracja to n_calib kolejnych bloków, przesuwanych
+    cyklicznie po wszystkich pozycjach; test na pozostałych. Zwraca pary masek."""
+    n_blocks = int(blocks.max()) + 1
+    for start in range(n_blocks):
+        calibration = np.isin(blocks, (start + np.arange(n_calib)) % n_blocks)
+        yield calibration, ~calibration
 
-        fbcca_bands = filter_bank(subject_signals, fs, n_bands=DEFAULT_FBCCA_BANDS) if "FBCCA" in methods else None
+
+def expected_results(methods, windows):
+    """Wszystkie kombinacje (opaska, okno, metoda, bloki kalibracji), które powinny być w CSV."""
+    return {
+        (headband, float(window), method, n_calib)
+        for headband in ("sucha", "mokra")
+        for window in windows
+        for method in methods
+        for n_calib in (CALIBRATION_BLOCKS if method in ("TRCA", "eTRCA") else (0, *CALIBRATION_BLOCKS))
+    }
+
+
+def find_missing_subjects(df, subjects, methods, windows):
+    """Osoby, którym w wynikach brakuje choć jednej kombinacji."""
+    expected = expected_results(methods, windows)
+    columns = ["headband", "window", "method", "n_calib"]
+    done = {subject: set(group[columns].itertuples(index=False, name=None))
+            for subject, group in df.groupby("subject")}
+    return [subject for subject in subjects if not expected <= done.get(subject, set())]
+
+
+def evaluate_subject(subject_id, windows, methods):
+    rows = []
+    raw = load_raw_subject(subject_id)
+    for headband_id in (0, 1):
+        selected = raw["headband"] == headband_id
+        raw_signals = raw["X"][selected]
+        subject_labels = raw["y"][selected]
+        subject_blocks = raw["block"][selected]
+
         for window in windows:
-            n_samples = int(window * fs)
+            epochs = filter_window(raw_signals, window)
+            subject_signals = epochs[..., ONSET:]
             fbcca_predictions = None
             cca_predictions = None
             if "CCA" in methods:
                 cca_predictions = np.argmax(
-                    cca_scores(subject_signals[..., :n_samples], target_freq, fs, n_harmonics),
-                    axis=1,
+                    cca_scores(subject_signals, target_freq, fs, n_harmonics), axis=1
                 )
                 _append_result(rows, subject_id, headband_id, window, "CCA", 0, subject_labels, cca_predictions)
             if "FBCCA" in methods:
                 fbcca_predictions = np.argmax(
-                    fbcca_scores_from_bands(
-                        fbcca_bands, target_freq, fs, n_harmonics, n_samples=n_samples
-                    ),
-                    axis=1,
+                    fbcca_window_scores(epochs, ONSET, target_freq, fs, n_harmonics), axis=1
                 )
                 _append_result(rows, subject_id, headband_id, window, "FBCCA", 0, subject_labels, fbcca_predictions)
 
             for n_calib in CALIBRATION_BLOCKS:
-                calibration = subject_blocks < n_calib
-                testing = subject_blocks >= n_calib
-                test_labels = subject_labels[testing]
+                # CCA i FBCCA nie mają kalibracji, a po rotacji każda próba jest testowa
+                # tyle samo razy, więc wynik jest taki sam jak na wszystkich blokach.
                 if "CCA" in methods:
-                    _append_result(
-                        rows, subject_id, headband_id, window, "CCA", n_calib,
-                        test_labels, cca_predictions[testing],
-                    )
+                    _append_result(rows, subject_id, headband_id, window, "CCA", n_calib,
+                                   subject_labels, cca_predictions)
                 if "FBCCA" in methods:
-                    _append_result(
-                        rows, subject_id, headband_id, window, "FBCCA", n_calib,
-                        test_labels, fbcca_predictions[testing],
-                    )
-                if "TRCA" in methods or "eTRCA" in methods:
-                    calibration_signals = subject_signals[calibration, ..., :n_samples]
-                    test_signals = subject_signals[testing, ..., :n_samples]
-                    templates = make_templates(calibration_signals, subject_labels[calibration])
-                    filters = trca_filters(calibration_signals, subject_labels[calibration])
-                    if "TRCA" in methods:
-                        predictions = np.asarray([
-                            trca_predict(trial, templates, filters) for trial in test_signals
-                        ])
-                        _append_result(
-                            rows, subject_id, headband_id, window, "TRCA", n_calib,
-                            test_labels, predictions,
-                        )
-                    if "eTRCA" in methods:
-                        predictions = np.asarray([
-                            etrca_predict(trial, templates, filters) for trial in test_signals
-                        ])
-                        _append_result(
-                            rows, subject_id, headband_id, window, "eTRCA", n_calib,
-                            test_labels, predictions,
-                        )
+                    _append_result(rows, subject_id, headband_id, window, "FBCCA", n_calib,
+                                   subject_labels, fbcca_predictions)
+                calibrated = [m for m in ("TRCA", "eTRCA") if m in methods]
+                if not calibrated:
+                    continue
+                truths = []
+                predictions = {method: [] for method in calibrated}
+                for calibration, testing in block_splits(subject_blocks, n_calib):
+                    templates = make_templates(subject_signals[calibration], subject_labels[calibration])
+                    filters = trca_filters(subject_signals[calibration], subject_labels[calibration])
+                    truths.append(subject_labels[testing])
+                    for method in calibrated:
+                        predict = trca_predict_many if method == "TRCA" else etrca_predict_many
+                        predictions[method].append(predict(subject_signals[testing], templates, filters))
+                truth = np.concatenate(truths)
+                for method in calibrated:
+                    _append_result(rows, subject_id, headband_id, window, method, n_calib,
+                                   truth, np.concatenate(predictions[method]))
     return rows
 
 
 def evaluate_baselines(
-    dataset_path,
-    windows=(0.25, 0.5, 1.0, 1.5, 2.0),
-    subjects=None,
+    subjects,
+    windows=WINDOWS,
     methods=("CCA", "FBCCA", "TRCA", "eTRCA"),
 ):
     """Evaluate selected reference methods and merge them into the CSV."""
     supported_methods = ("CCA", "FBCCA", "TRCA", "eTRCA")
     methods = tuple(method for method in supported_methods if method in methods)
 
-    with np.load(dataset_path) as dataset:
-        X = dataset["X"]
-        y = dataset["y"]
-        subject = dataset["subject"]
-        headband = dataset["headband"]
-        block = dataset["block"]
-
-    selected_subjects = sorted(np.unique(subject).tolist())
-    if subjects is not None:
-        selected_subjects = [s for s in selected_subjects if s in set(subjects)]
-
     rows = []
-    for index, subject_id in enumerate(selected_subjects, start=1):
-        print(f"Postep: [{index}/{len(selected_subjects)}] {subject_id}", flush=True)
-        rows.extend(
-            _evaluate_subject(
-                X, y, subject, headband, block, subject_id, windows, methods
-            )
-        )
+    for index, subject_id in enumerate(subjects, start=1):
+        print(f"Postep: [{index}/{len(subjects)}] {subject_id}", flush=True)
+        rows.extend(evaluate_subject(subject_id, windows, methods))
+    save_results(rows)
+    return rows
 
+
+def save_results(rows):
+    """Dopisuje wyniki do CSV; nowe wiersze zastępują stare o tym samym kluczu."""
     results_path = Path(current_dir) / "results" / "baselines.csv"
     results_path.parent.mkdir(parents=True, exist_ok=True)
     if results_path.is_file():
@@ -150,4 +156,3 @@ def evaluate_baselines(
     )
     merged.to_csv(results_path, index=False)
     print(f"Zapisano wyniki: {results_path}")
-    return rows
