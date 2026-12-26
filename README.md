@@ -61,3 +61,7 @@ służy do walidacji. `DNN` to sieć bez kalibracji, `DNN-FT` jest dostrojona na
 (te same rotacje co eTRCA). Wyniki trafiają do `results/network.csv`. Pełne uruchomienie trwa
 długo (kilkadziesiąt minut lub więcej). `torch` jest przypięty do 2.7.1, bo 2.16 nie działa
 z grafiką (MPS) na macOS 14.
+
+Wytrenowane sieci zapisują się w `models/` (poza repozytorium) i przy kolejnym uruchomieniu są
+wczytywane zamiast uczenia od nowa. Po zmianie filtrowania, architektury lub sposobu uczenia
+usuń ten folder, inaczej program użyje starych sieci.

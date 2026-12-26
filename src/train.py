@@ -21,6 +21,7 @@ from .model import SSVEPNet
 from .preprocessing import filter_window, load_raw_subject
 
 RESULTS_PATH = Path(current_dir) / "results" / "network.csv"
+MODELS_DIR = Path(current_dir) / "models"
 N_FOLDS = 5
 N_VALIDATION = 10
 N_CALIB = 4
@@ -81,6 +82,21 @@ def train_global(data, train_ids, validation_ids, headband, device, max_epochs, 
             break
     model.load_state_dict(best_state)
     print(f"  walidacja {best_accuracy:.3f}, epoka {best_epoch}", flush=True)
+    return model
+
+
+def load_or_train(data, train_ids, validation_ids, headband, window, fold, device, max_epochs, generator):
+    """Wczytuje zapisaną sieć z models/; jeśli jej nie ma, uczy i zapisuje."""
+    path = MODELS_DIR / f"dnn_{headband}_{window:g}s_grupa{fold + 1}.pt"
+    if path.is_file():
+        model = SSVEPNet(data[train_ids[0]][headband][0].shape[-1]).to(device)
+        model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
+        print(f"  wczytano zapisaną sieć: {path.name}", flush=True)
+        return model
+    model = train_global(data, train_ids, validation_ids, headband, device, max_epochs, generator)
+    MODELS_DIR.mkdir(exist_ok=True)
+    torch.save(model.state_dict(), path)
+    print(f"  zapisano sieć: {path.name}", flush=True)
     return model
 
 
@@ -147,8 +163,11 @@ def main(argv=None):
             validation_ids = np.random.default_rng(fold).choice(others, N_VALIDATION, replace=False).tolist()
             train_ids = [s for s in others if s not in validation_ids]
             print(f"{headband}, okno {args.window} s, grupa {fold + 1}/{N_FOLDS}", flush=True)
-            model = train_global(data, train_ids, validation_ids, headband, args.device,
-                                 args.max_epochs, generator)
+            model = load_or_train(data, train_ids, validation_ids, headband, args.window, fold,
+                                  args.device, args.max_epochs, generator)
+            # osobne ziarno: dostrajanie działa tak samo po treningu i po wczytaniu sieci
+            torch.manual_seed(3000 + fold)
+            generator = torch.Generator().manual_seed(4000 + fold)
             epochs = choose_fine_tune_epochs(model, data, validation_ids, headband, args.device, generator)
             rows = []
             for subject in test_ids:
