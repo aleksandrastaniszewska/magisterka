@@ -65,6 +65,7 @@ służy do walidacji. `DNN` to sieć bez kalibracji, `DNN-FT` jest dostrojona na
 długo (kilkadziesiąt minut lub więcej). `torch` jest przypięty do 2.7.1, bo 2.16 nie działa
 z grafiką (MPS) na macOS 14.
 
-Wytrenowane sieci zapisują się w `models/` (poza repozytorium) i przy kolejnym uruchomieniu są
-wczytywane zamiast uczenia od nowa. Po zmianie filtrowania, architektury lub sposobu uczenia
-usuń ten folder, inaczej program użyje starych sieci.
+Wytrenowane sieci zapisują się w `models/` (poza repozytorium) razem z metryczką: ustawieniami
+uczenia, trafnością na walidacji, liczbą epok i datą. Przy kolejnym uruchomieniu sieć jest wczytywana
+tylko wtedy, gdy ustawienia się zgadzają; inaczej program uczy od nowa, a poprzedni plik zostaje
+z dopiskiem `.stara-data`. Po zmianie samego sposobu uczenia w kodzie (nie parametrów) usuń `models/`.

@@ -19,6 +19,14 @@ def saved_models():
     return found
 
 
+def describe(model_info):
+    """Krótki opis z metryczki sieci."""
+    info = torch.load(model_info["path"], map_location="cpu", weights_only=True).get("info")
+    if not info:
+        return "brak metryczki"
+    return f"walidacja {info['validation_accuracy']:.0%}, epoka {info['best_epoch']}, z {info['date']}"
+
+
 def unseen_subjects(subjects, fold):
     """Osoby, na których sieć z danej grupy się nie uczyła (ani nie była walidowana)."""
     return make_folds(subjects)[fold]
@@ -29,7 +37,8 @@ def predict_block(model_info, subject, block):
     """Zwraca (prawdziwe cele, zgadnięte cele, pewność) dla 12 prób jednego bloku."""
     X, y, blocks = prepare_subject(subject, model_info["window"])[model_info["headband"]]
     network = MODELS[model_info["name"]][0](X.shape[-1])
-    network.load_state_dict(torch.load(model_info["path"], map_location="cpu", weights_only=True))
+    saved = torch.load(model_info["path"], map_location="cpu", weights_only=True)
+    network.load_state_dict(saved.get("state", saved))  # starsze pliki to same wagi
     network.eval()
     chosen = blocks == block
     probabilities = network(torch.from_numpy(X[chosen])).softmax(dim=1)

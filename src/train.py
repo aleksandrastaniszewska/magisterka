@@ -9,6 +9,7 @@
 import argparse
 import copy
 import itertools
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,10 @@ N_FOLDS = 5
 N_VALIDATION = 10
 N_CALIB = 4
 FINE_TUNE_EPOCHS = (10, 20, 40, 80)
+LEARNING_RATE = 1e-3
+WEIGHT_DECAY = 1e-3
+BATCH_SIZE = 256
+PATIENCE = 15  # ile epok bez poprawy na walidacji kończy uczenie
 
 
 def prepare_subject(subject, window):
@@ -73,18 +78,18 @@ def train_global(network, data, train_ids, validation_ids, headband, device, max
     X, y = _tensors(data, train_ids, headband, device)
     X_val, y_val = _tensors(data, validation_ids, headband, device)
     model = network(X.shape[-1]).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-3)
+    optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
     best_accuracy, best_state, best_epoch = -1.0, None, 0
     for epoch in range(1, max_epochs + 1):
-        _run_epoch(model, optimizer, X, y, 256, generator)
+        _run_epoch(model, optimizer, X, y, BATCH_SIZE, generator)
         accuracy = float((_predict(model, X_val) == y_val.cpu().numpy()).mean())
         if accuracy > best_accuracy:
             best_accuracy, best_state, best_epoch = accuracy, copy.deepcopy(model.state_dict()), epoch
-        elif epoch - best_epoch >= 15:
+        elif epoch - best_epoch >= PATIENCE:
             break
     model.load_state_dict(best_state)
     print(f"  walidacja {best_accuracy:.3f}, epoka {best_epoch}", flush=True)
-    return model
+    return model, {"validation_accuracy": best_accuracy, "best_epoch": best_epoch}
 
 
 def make_folds(subjects):
@@ -93,20 +98,54 @@ def make_folds(subjects):
     return [sorted(part.tolist()) for part in np.array_split(shuffled, N_FOLDS)]
 
 
+def model_path(name, headband, window, fold):
+    return MODELS_DIR / f"{MODELS[name][2]}_{headband}_{window:g}s_grupa{fold + 1}.pt"
+
+
+def training_settings(name, data, train_ids, validation_ids, headband, max_epochs):
+    """Wszystko, od czego zależą wagi. Inne ustawienia oznaczają, że zapisana sieć jest nieaktualna."""
+    X = data[train_ids[0]][headband][0]
+    return {
+        "architektura": str(MODELS[name][0](X.shape[-1])),
+        "suma_kontrolna_danych": round(float(np.abs(X).mean()), 4),  # wykrywa zmianę filtrowania
+        "osoby_uczace": list(train_ids), "osoby_walidacyjne": list(validation_ids),
+        "max_epok": max_epochs, "cierpliwosc": PATIENCE, "batch": BATCH_SIZE,
+        "lr": LEARNING_RATE, "weight_decay": WEIGHT_DECAY,
+    }
+
+
 def load_or_train(name, data, train_ids, validation_ids, headband, window, fold, device, max_epochs, generator):
-    """Wczytuje zapisaną sieć z models/; jeśli jej nie ma, uczy i zapisuje."""
-    network, _, prefix = MODELS[name]
-    path = MODELS_DIR / f"{prefix}_{headband}_{window:g}s_grupa{fold + 1}.pt"
+    """Wczytuje sieć z models/, jeśli powstała przy tych samych ustawieniach; inaczej uczy i zapisuje."""
+    network = MODELS[name][0]
+    path = model_path(name, headband, window, fold)
+    settings = training_settings(name, data, train_ids, validation_ids, headband, max_epochs)
     if path.is_file():
-        model = network(data[train_ids[0]][headband][0].shape[-1]).to(device)
-        model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
-        print(f"  wczytano zapisaną sieć: {path.name}", flush=True)
-        return model
-    model = train_global(network, data, train_ids, validation_ids, headband, device, max_epochs, generator)
+        saved = torch.load(path, map_location=device, weights_only=True)
+        if saved.get("settings") == settings:
+            model = network(data[train_ids[0]][headband][0].shape[-1]).to(device)
+            model.load_state_dict(saved["state"])
+            info = saved["info"]
+            print(f"  wczytano sieć {path.name} (walidacja {info['validation_accuracy']:.3f}, "
+                  f"epoka {info['best_epoch']}, z {info['date']})", flush=True)
+            return model
+        # nie kasujemy: poprzednia sieć zostaje pod inną nazwą
+        backup = path.with_name(f"{path.name}.stara-{datetime.now():%Y%m%d-%H%M%S-%f}")
+        path.rename(backup)
+        print(f"  zapisana sieć ma inne ustawienia, uczę od nowa (poprzednia: {backup.name})", flush=True)
+    model, info = train_global(network, data, train_ids, validation_ids, headband, device,
+                               max_epochs, generator)
+    info["date"] = f"{datetime.now():%Y-%m-%d %H:%M}"
     MODELS_DIR.mkdir(exist_ok=True)
-    torch.save(model.state_dict(), path)
+    torch.save({"state": model.state_dict(), "settings": settings, "info": info}, path)
     print(f"  zapisano sieć: {path.name}", flush=True)
     return model
+
+
+def add_info(path, **values):
+    """Dopisuje informacje do metryczki zapisanej sieci."""
+    saved = torch.load(path, map_location="cpu", weights_only=True)
+    saved["info"].update(values)
+    torch.save(saved, path)
 
 
 def fine_tune(model, X, y, calibration, testing, checkpoints, generator):
@@ -178,6 +217,7 @@ def main(argv=None):
         torch.manual_seed(3000 + fold)
         generator = torch.Generator().manual_seed(4000 + fold)
         epochs = choose_fine_tune_epochs(model, data, validation_ids, headband, args.device, generator)
+        add_info(model_path(name, headband, args.window, fold), fine_tune_epochs=epochs)
         rows = []
         for subject in test_ids:
             X, y = _tensors(data, [subject], headband, args.device)

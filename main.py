@@ -141,7 +141,7 @@ def run_network():
     if not models:
         print("Brak zapisanych sieci w models/. Najpierw uruchom trenowanie (opcja 4).")
         return
-    options = {i: f"{m['name']}, opaska {m['headband']}, okno {m['window']:g} s, grupa {m['fold'] + 1}"
+    options = {i: f"{m['name']}, opaska {m['headband']}, okno {m['window']:g} s, grupa {m['fold'] + 1} ({use.describe(m)})"
                for i, m in enumerate(models, start=1)}
     model = models[int(ask_choice("Która sieć?", options, 1)) - 1]
     candidates = use.unseen_subjects(list_subjects(), model["fold"])
