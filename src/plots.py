@@ -550,6 +550,56 @@ def plot_subject_pool(df, methods, window, k):
     return _save_summary(fig, f"trafnosc_osob_{window:g}s_k{k}")
 
 
+def plot_network(network, baselines, window):
+    """Sieci obok metod klasycznych, na tych samych osobach; bez kalibracji i z kalibracją."""
+    groups = (("bez kalibracji", (("FBCCA", 0, baselines), ("DNN", 0, network), ("EEGNet", 0, network))),
+              ("z kalibracją (4 bloki)", (("eTRCA", 4, baselines), ("DNN-FT", 4, network),
+                                          ("EEGNet-FT", 4, network))))
+    colors = ("#0F4A96", "#F47230", "#00B894")  # klasyczna, SSVEPNet, EEGNet
+    short = {"DNN": "SSVEP\nNet", "DNN-FT": "SSVEP\nNet", "EEGNet-FT": "EEGNet"}
+    fig, axes = _headband_panels(YLABELS["accuracy"])
+    drawn = []
+    for ax, headband in zip(axes, HEADBANDS):
+        series = {}
+        for _, members in groups:
+            for method, k, source in members:
+                d = source[(source.method == method) & (source.n_calib == k)
+                           & (source.headband == headband) & (source.window == window)]
+                if len(d):
+                    series[method] = d.set_index("subject")["accuracy"]
+        ax.set_title(f"Opaska {headband}")
+        _style_accuracy_axis(ax)
+        ax.set_xticks([1, 5], [label for label, _ in groups])
+        ax.tick_params(axis="x", length=0, pad=30)
+        ax.set_xlim(-0.8, 6.8)
+        if not any(m in series for m in ("DNN", "EEGNet")):
+            ax.text(.5, .5, "brak wyników sieci", transform=ax.transAxes, ha="center")
+            continue
+        common = sorted(set.intersection(*(set(values.index) for values in series.values())))
+        drawn.append(f"{headband}: {len(common)} osób")
+        for g, (_, members) in enumerate(groups):
+            for i, (method, _, _) in enumerate(members):
+                if method not in series:
+                    continue
+                x = 4 * g + i
+                values = series[method][common]
+                sem = values.sem()
+                ax.bar(x, values.mean(), 0.92, color=colors[i], yerr=sem, capsize=3,
+                       ecolor="#555555", error_kw={"lw": 0.9}, zorder=3)
+                ax.text(x, values.mean() + (0 if np.isnan(sem) else sem) + .015,
+                        f"{100 * values.mean():.0f}%", ha="center", va="bottom", fontsize=9)
+                ax.text(x, -.02, short.get(method, method), ha="center", va="top", fontsize=8,
+                        transform=ax.get_xaxis_transform())
+    if not drawn:
+        plt.close(fig)
+        return None
+    _title(fig, f"Sieci a metody klasyczne, okno {_number(window)} s",
+           f"średnia ± błąd standardowy, te same osoby dla wszystkich słupków ({'; '.join(drawn)}); "
+           "linia przerywana = poziom losowy")
+    fig.tight_layout(rect=(0, 0, 1, 1 - 0.7 / fig.get_figheight()))
+    return _save_summary(fig, f"sieci_{window:g}s")
+
+
 def plot_block_split(k=4):
     """Schemat walidacji krzyżowej: w każdej rotacji inne k bloków służy do kalibracji."""
     fig, ax = plt.subplots(figsize=(10, 5.2))

@@ -16,6 +16,8 @@ python main.py
 - `przeliczenie` liczy wybrane metody, okna i osoby, a wyniki zapisuje do `results/baselines.csv`.
 - `wykresy` pozwala wybierac wykresy zbiorcze, osoby, grupy skrajne, róznice metod i widma FFT; wyniki trafiaja do `results/figures/`.
 - `trenowanie sieci` (opcja 4) uruchamia krótką próbę albo pełny trening.
+- `użycie sieci` (opcja 5) pokazuje, jakie cele zapisana sieć zgaduje dla bloku osoby, na której się nie uczyła.
+- `wykresy` → 8 porównuje sieci z FBCCA i eTRCA na tych samych osobach.
 
 ## Pliki
 
@@ -56,7 +58,8 @@ Uruchom `python main.py` i wybierz 4, albo bezpośrednio:
 python -m src.train --window 1.0
 ```
 
-Osoby są dzielone na 5 grup; testowana grupa nie bierze udziału w uczeniu, a 10 pozostałych osób
+Są dwie sieci: SSVEPNet (w wynikach `DNN`) i EEGNet (`EEGNet`); menu pozwala wybrać jedną lub obie
+(z terminala: `--models ssvepnet eegnet`). Osoby są dzielone na 5 grup; testowana grupa nie bierze udziału w uczeniu, a 10 pozostałych osób
 służy do walidacji. `DNN` to sieć bez kalibracji, `DNN-FT` jest dostrojona na 4 blokach osoby
 (te same rotacje co eTRCA). Wyniki trafiają do `results/network.csv`. Pełne uruchomienie trwa
 długo (kilkadziesiąt minut lub więcej). `torch` jest przypięty do 2.7.1, bo 2.16 nie działa

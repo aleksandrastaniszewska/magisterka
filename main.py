@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pandas as pd
+
 from src import plots
 from src.config import path_raw, path_filtered, target_freq
 from src.dataset import build_dataset
@@ -117,6 +119,45 @@ def run_evaluation():
         print(f"Zapisano statystyki: {calculate_statistics()[1]}")
 
 
+def plot_network_results(baselines):
+    """Wykresy sieci z pełnego treningu albo z próby, po jednym na każde policzone okno."""
+    sources = {"1": plots.CSV_PATH.parent / "network.csv", "2": plots.CSV_PATH.parent / "network_proba.csv"}
+    existing = [key for key, path in sources.items() if path.is_file()]
+    if not existing:
+        print("Brak wyników sieci. Najpierw uruchom trenowanie (opcja 4) i poczekaj na linię 'test:'.")
+        return []
+    source = existing[0]
+    if len(existing) == 2:
+        source = ask_choice("Które wyniki?", {1: "pełny trening", 2: "próba"}, 1)
+    network = pd.read_csv(sources[source])
+    paths = [plots.plot_network(network, baselines, window) for window in sorted(network.window.unique())]
+    return [path for path in paths if path]
+
+
+def run_network():
+    """Wybrana zapisana sieć zgaduje cele z jednego bloku osoby, na której się nie uczyła."""
+    from src import use  # import tutaj, żeby reszta menu działała bez torch
+    models = use.saved_models()
+    if not models:
+        print("Brak zapisanych sieci w models/. Najpierw uruchom trenowanie (opcja 4).")
+        return
+    options = {i: f"{m['name']}, opaska {m['headband']}, okno {m['window']:g} s, grupa {m['fold'] + 1}"
+               for i, m in enumerate(models, start=1)}
+    model = models[int(ask_choice("Która sieć?", options, 1)) - 1]
+    candidates = use.unseen_subjects(list_subjects(), model["fold"])
+    print("\nDostępne są tylko osoby, na których ta sieć się nie uczyła:")
+    print("  " + ", ".join(candidates))
+    subject = ask_single("ID osoby:", candidates)
+    block = int(ask_choice("Który blok?", {b: f"blok {b}" for b in range(1, 11)}, 1)) - 1
+    truth, predicted, confidence = use.predict_block(model, subject, block)
+    print(f"\nOsoba {subject}, blok {block + 1} (sieć ogólna, bez dostrajania do tej osoby)")
+    print(f"{'patrzył(a) na':>15} {'sieć zgadła':>15} {'pewność':>9}")
+    for t, p, c in zip(truth, predicted, confidence):
+        mark = "OK" if t == p else "błąd"
+        print(f"{target_freq[t]:>12g} Hz {target_freq[p]:>12g} Hz {c:>8.0%}  {mark}")
+    print(f"Trafione: {int((truth == predicted).sum())} z {len(truth)}")
+
+
 def run_plots():
     """Pyta o zakres, metody i okna, rysuje wybrane wykresy i wypisuje zapisane pliki."""
     if not plots.CSV_PATH.is_file():
@@ -137,10 +178,13 @@ def run_plots():
         5: "widmo FFT osoby dla wybranego celu",
         7: "trafność każdej osoby dla całej puli oraz podział bloków",
         6: "trafność każdego celu (po wszystkich osobach)",
+        8: "sieci neuronowe obok FBCCA i eTRCA",
     }, 1)
     saved_paths = []
 
-    if scope == "5":
+    if scope == "8":
+        saved_paths += plot_network_results(df)
+    elif scope == "5":
         subject = ask_single("ID osoby:", subjects_in_csv)
         target = int(ask_choice("Który cel?", {t: f"cel {t} ({target_freq[t]} Hz)" for t in range(12)}, 0))
         saved_paths.append(plots.plot_target_spectrum(subject, target, ensure_dataset()))
@@ -225,11 +269,13 @@ def run_plots():
 def run_training():
     """Pyta o zakres i uruchamia trening sieci (src/train.py)."""
     window = ask_choice("Które okno [s]?", {w: f"{w} s" for w in plots.WINDOWS}, 1.0)
+    network = ask_choice("Którą sieć?", {1: "obie", 2: "SSVEPNet", 3: "EEGNet"}, 1)
     scope = ask_choice("Ile trenować?", {
         1: "krótka próba: opaska mokra, 1 grupa z 5 (sprawdza, czy wszystko działa)",
         2: "całość: obie opaski, 5 grup (długo)",
     }, 1)
-    arguments = ["--window", window]
+    arguments = ["--window", window, "--models",
+                 *{"1": ["ssvepnet", "eegnet"], "2": ["ssvepnet"], "3": ["eegnet"]}[network]]
     if scope == "1":
         arguments += ["--headbands", "mokra", "--folds", "0", "--output", "results/network_proba.csv"]
     if sys.platform == "darwin":  # Mac nie zaśnie, dopóki trwa trening
@@ -243,7 +289,8 @@ def main():
     options = {1: "przeliczyć dane (metody odniesienia -> results/baselines.csv)",
              2: "narysować wykresy z istniejących wyników",
              3: "przeliczyć, a potem narysować wykresy",
-               4: "trenować sieć neuronową"}
+               4: "trenować sieć neuronową",
+               5: "użyć wytrenowanej sieci"}
     choice = ask_choice("Co chcesz zrobić?", options, 2 if has_results else 3)
     if choice in ("1", "3"):
         run_evaluation()
@@ -251,6 +298,8 @@ def main():
         run_plots()
     if choice == "4":
         run_training()
+    if choice == "5":
+        run_network()
 
 
 if __name__ == "__main__":

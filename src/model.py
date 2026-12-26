@@ -1,4 +1,7 @@
-# Mała sieć splotowa dla SSVEP, wzorowana na Guney i in. (2021, IEEE TBME).
+# Dwie sieci splotowe dla SSVEP:
+#   SSVEPNet - wzorowana na Guney i in. (2021, IEEE TBME), korzysta z 3 pasm,
+#   EEGNet   - wg Lawhern i in. (2018, J. Neural Eng.), korzysta tylko z pasma 6-50 Hz;
+#              bez ograniczenia normy wag z oryginału.
 # Wejście: (próby, 3 pasma, 8 kanałów, próbki). Wyjście: ocena każdego z 12 celów.
 import torch
 from torch import nn
@@ -27,3 +30,37 @@ class SSVEPNet(nn.Module):
 
     def forward(self, x):
         return self.layers(self.bands(x))
+
+
+class EEGNet(nn.Module):
+    def __init__(self, n_samples, f1=8, depth=2, f2=16, kernel=125):
+        super().__init__()
+        self.layers = nn.Sequential(
+            # filtry w czasie (kernel = pół sekundy przy 250 Hz)
+            nn.ZeroPad2d(((kernel - 1) // 2, kernel // 2, 0, 0)),
+            nn.Conv2d(1, f1, (1, kernel), bias=False),
+            nn.BatchNorm2d(f1),
+            # filtry przestrzenne: osobne dla każdego filtra w czasie
+            nn.Conv2d(f1, f1 * depth, (N_CHANNELS, 1), groups=f1, bias=False),
+            nn.BatchNorm2d(f1 * depth),
+            nn.ELU(),
+            nn.AvgPool2d((1, 4)),
+            nn.Dropout(0.5),
+            # splot rozdzielny (w czasie, potem mieszanie filtrów)
+            nn.ZeroPad2d((7, 8, 0, 0)),
+            nn.Conv2d(f1 * depth, f1 * depth, (1, 16), groups=f1 * depth, bias=False),
+            nn.Conv2d(f1 * depth, f2, 1, bias=False),
+            nn.BatchNorm2d(f2),
+            nn.ELU(),
+            nn.AvgPool2d((1, 8)),
+            nn.Dropout(0.5),
+            nn.Flatten(),
+            nn.Linear(f2 * (n_samples // 4 // 8), N_TARGETS),
+        )
+
+    def forward(self, x):
+        return self.layers(x[:, :1])  # tylko pierwsze pasmo (6-50 Hz)
+
+
+# nazwa: (klasa, nazwa w wynikach, przedrostek pliku w models/)
+MODELS = {"ssvepnet": (SSVEPNet, "DNN", "dnn"), "eegnet": (EEGNet, "EEGNet", "eegnet")}

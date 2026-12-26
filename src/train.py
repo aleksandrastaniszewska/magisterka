@@ -3,10 +3,12 @@
 # Protokół (osobno dla każdej opaski i długości okna):
 #   - osoby dzielimy na 5 grup; testowana grupa nie bierze udziału w uczeniu,
 #   - z pozostałych osób 10 służy do walidacji (wybór liczby epok),
+#   - dwie sieci: SSVEPNet (w wynikach "DNN") i EEGNet; obie dostają te same osoby i grupy,
 #   - "DNN": sieć uczona tylko na innych osobach, test na wszystkich 120 próbach osoby,
 #   - "DNN-FT": ta sama sieć dostrojona na 4 blokach osoby; rotacje bloków jak dla eTRCA.
 import argparse
 import copy
+import itertools
 from pathlib import Path
 
 import numpy as np
@@ -17,7 +19,7 @@ from torch import nn
 
 from .config import ONSET, current_dir, fs, path_raw
 from .evaluate import _itr, block_splits
-from .model import SSVEPNet
+from .model import MODELS
 from .preprocessing import filter_window, load_raw_subject
 
 RESULTS_PATH = Path(current_dir) / "results" / "network.csv"
@@ -66,11 +68,11 @@ def _predict(model, X):
     return torch.cat([model(part).argmax(dim=1) for part in X.split(1024)]).cpu().numpy()
 
 
-def train_global(data, train_ids, validation_ids, headband, device, max_epochs, generator):
+def train_global(network, data, train_ids, validation_ids, headband, device, max_epochs, generator):
     """Uczy sieć na wielu osobach; zostawia wagi z najlepszej epoki na walidacji."""
     X, y = _tensors(data, train_ids, headband, device)
     X_val, y_val = _tensors(data, validation_ids, headband, device)
-    model = SSVEPNet(X.shape[-1]).to(device)
+    model = network(X.shape[-1]).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-3)
     best_accuracy, best_state, best_epoch = -1.0, None, 0
     for epoch in range(1, max_epochs + 1):
@@ -85,15 +87,22 @@ def train_global(data, train_ids, validation_ids, headband, device, max_epochs, 
     return model
 
 
-def load_or_train(data, train_ids, validation_ids, headband, window, fold, device, max_epochs, generator):
+def make_folds(subjects):
+    """Stały podział osób na grupy testowe."""
+    shuffled = np.random.default_rng(0).permutation(sorted(subjects))
+    return [sorted(part.tolist()) for part in np.array_split(shuffled, N_FOLDS)]
+
+
+def load_or_train(name, data, train_ids, validation_ids, headband, window, fold, device, max_epochs, generator):
     """Wczytuje zapisaną sieć z models/; jeśli jej nie ma, uczy i zapisuje."""
-    path = MODELS_DIR / f"dnn_{headband}_{window:g}s_grupa{fold + 1}.pt"
+    network, _, prefix = MODELS[name]
+    path = MODELS_DIR / f"{prefix}_{headband}_{window:g}s_grupa{fold + 1}.pt"
     if path.is_file():
-        model = SSVEPNet(data[train_ids[0]][headband][0].shape[-1]).to(device)
+        model = network(data[train_ids[0]][headband][0].shape[-1]).to(device)
         model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
         print(f"  wczytano zapisaną sieć: {path.name}", flush=True)
         return model
-    model = train_global(data, train_ids, validation_ids, headband, device, max_epochs, generator)
+    model = train_global(network, data, train_ids, validation_ids, headband, device, max_epochs, generator)
     MODELS_DIR.mkdir(exist_ok=True)
     torch.save(model.state_dict(), path)
     print(f"  zapisano sieć: {path.name}", flush=True)
@@ -143,47 +152,47 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Trening i ocena sieci SSVEP")
     parser.add_argument("--window", type=float, default=1.0)
     parser.add_argument("--headbands", nargs="+", default=["mokra", "sucha"], choices=["mokra", "sucha"])
+    parser.add_argument("--models", nargs="+", default=list(MODELS), choices=list(MODELS))
     parser.add_argument("--folds", type=int, nargs="+", default=list(range(N_FOLDS)))
     parser.add_argument("--max-epochs", type=int, default=100)
-    parser.add_argument("--device", default="cpu")  # MPS nie działa na macOS 14 z torch 2.16
+    parser.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
     parser.add_argument("--output", type=Path, default=RESULTS_PATH)
     args = parser.parse_args(argv)
 
     subjects = sorted(p.stem for p in Path(path_raw).glob("S[0-9][0-9][0-9].mat"))
     data = {s: prepare_subject(s, args.window) for s in subjects}
-    shuffled = np.random.default_rng(0).permutation(subjects)
-    folds = [sorted(part.tolist()) for part in np.array_split(shuffled, N_FOLDS)]
+    folds = make_folds(subjects)
 
-    for headband in args.headbands:
-        for fold in args.folds:
-            torch.manual_seed(1000 + fold)
-            generator = torch.Generator().manual_seed(2000 + fold)
-            test_ids = folds[fold]
-            others = [s for s in subjects if s not in test_ids]
-            validation_ids = np.random.default_rng(fold).choice(others, N_VALIDATION, replace=False).tolist()
-            train_ids = [s for s in others if s not in validation_ids]
-            print(f"{headband}, okno {args.window} s, grupa {fold + 1}/{N_FOLDS}", flush=True)
-            model = load_or_train(data, train_ids, validation_ids, headband, args.window, fold,
-                                  args.device, args.max_epochs, generator)
-            # osobne ziarno: dostrajanie działa tak samo po treningu i po wczytaniu sieci
-            torch.manual_seed(3000 + fold)
-            generator = torch.Generator().manual_seed(4000 + fold)
-            epochs = choose_fine_tune_epochs(model, data, validation_ids, headband, args.device, generator)
-            rows = []
-            for subject in test_ids:
-                X, y = _tensors(data, [subject], headband, args.device)
-                labels, blocks = data[subject][headband][1:]
-                rows.append(_row(subject, headband, args.window, "DNN", 0, fold, labels, _predict(model, X)))
-                truths, predictions = [], []
-                for calibration, testing in block_splits(blocks, N_CALIB):
-                    outputs = fine_tune(model, X, y, calibration, testing, (epochs,), generator)
-                    truths.append(labels[testing])
-                    predictions.append(outputs[epochs])
-                rows.append(_row(subject, headband, args.window, "DNN-FT", N_CALIB, fold,
-                                 np.concatenate(truths), np.concatenate(predictions)))
-            save(rows, args.output)
-            table = pd.DataFrame(rows).groupby("method").accuracy.mean()
-            print(f"  epoki dostrajania {epochs}; test: {table.round(3).to_dict()}", flush=True)
+    for name, headband, fold in itertools.product(args.models, args.headbands, args.folds):
+        method = MODELS[name][1]
+        torch.manual_seed(1000 + fold)
+        generator = torch.Generator().manual_seed(2000 + fold)
+        test_ids = folds[fold]
+        others = [s for s in subjects if s not in test_ids]
+        validation_ids = np.random.default_rng(fold).choice(others, N_VALIDATION, replace=False).tolist()
+        train_ids = [s for s in others if s not in validation_ids]
+        print(f"{method}, {headband}, okno {args.window} s, grupa {fold + 1}/{N_FOLDS}", flush=True)
+        model = load_or_train(name, data, train_ids, validation_ids, headband, args.window, fold,
+                              args.device, args.max_epochs, generator)
+        # osobne ziarno: dostrajanie działa tak samo po treningu i po wczytaniu sieci
+        torch.manual_seed(3000 + fold)
+        generator = torch.Generator().manual_seed(4000 + fold)
+        epochs = choose_fine_tune_epochs(model, data, validation_ids, headband, args.device, generator)
+        rows = []
+        for subject in test_ids:
+            X, y = _tensors(data, [subject], headband, args.device)
+            labels, blocks = data[subject][headband][1:]
+            rows.append(_row(subject, headband, args.window, method, 0, fold, labels, _predict(model, X)))
+            truths, predictions = [], []
+            for calibration, testing in block_splits(blocks, N_CALIB):
+                outputs = fine_tune(model, X, y, calibration, testing, (epochs,), generator)
+                truths.append(labels[testing])
+                predictions.append(outputs[epochs])
+            rows.append(_row(subject, headband, args.window, f"{method}-FT", N_CALIB, fold,
+                             np.concatenate(truths), np.concatenate(predictions)))
+        save(rows, args.output)
+        table = pd.DataFrame(rows).groupby("method").accuracy.mean()
+        print(f"  epoki dostrajania {epochs}; test: {table.round(3).to_dict()}", flush=True)
 
 
 if __name__ == "__main__":
